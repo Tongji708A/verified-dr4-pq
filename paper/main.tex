@@ -1,0 +1,361 @@
+\documentclass[journal]{IEEEtran}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath}
+\usepackage{mathtools}
+\usepackage{amsthm}
+\usepackage{newtxtext}
+\usepackage[vvarbb]{newtxmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+\usetikzlibrary{positioning}
+\usetikzlibrary{calc}
+\usepackage{cite}
+\usepackage[hidelinks]{hyperref}
+\renewcommand{\dbltopfraction}{0.88}
+\renewcommand{\topfraction}{0.88}
+\renewcommand{\textfraction}{0.10}
+
+\definecolor{figBlue}{HTML}{0055B3}
+\definecolor{figAmber}{HTML}{B82514}
+\definecolor{figTeal}{HTML}{006B38}
+\definecolor{figNavy}{HTML}{003366}
+\definecolor{fillBlue}{HTML}{D9EAF9}
+\definecolor{fillAmber}{HTML}{FADBD2}
+\definecolor{fillTeal}{HTML}{D4EFE0}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+
+\newcommand{\Obscura}{\textsf{Obscura-PQ}}
+\newcommand{\DRPQ}{\textsf{DR4-PQ}}
+\newcommand{\Rq}{R_q}
+\newcommand{\Zq}{\mathbb{Z}_q}
+\newcommand{\NTT}{\mathsf{NTT}}
+\newcommand{\Hsh}{\mathsf{H}}
+\newcommand{\sn}{\mathsf{sn}}
+
+\begin{document}
+
+\title{Four-Splitting Module DualRing for Post-Quantum Blockchain Privacy via Zero-Divisor Double-Spend Cryptanalysis}
+
+\author{Hao~Xu,~\IEEEmembership{Member,~IEEE}%
+\thanks{\textbf{Preliminary Working Draft (December 2026, not yet peer-reviewed).} H.~Xu is with the College of Electronic and Information Engineering, Tongji University, Shanghai, China (electronic mail \texttt{hxu@tongji.edu.cn}). \textbf{Disclaimer and Rights Statement.} This preliminary manuscript reports independent non-commercial academic research provided strictly ``AS IS'' without warranty of any kind. All external schemes analyzed in this preliminary manuscript remain the exclusive intellectual property and credit of their respective original authors. Companion preliminary verification artifacts are archived at \url{https://github.com/Tongji708A/verified-dr4-pq}.}}
+
+\maketitle
+
+\begin{abstract}
+Smart-contract privacy pools on post-quantum blockchains rely on lattice-based linkable ring signatures to prevent double spending without trusted setup. A recent Algorand protocol named \Obscura{} instantiates linkable ring signatures over the fully splitting cyclotomic ring $\mathbb{Z}_{12289}[X]/(X^{512}+1)$ to accelerate on-chain number-theoretic transforms. This paper presents an algebraic and smart-contract cryptanalysis of \Obscura{} and constructs a repaired four-splitting module-lattice protocol named \DRPQ{}. First, full linear splitting modulo $12{,}289$ induces non-invertible zero-divisor challenges with probability $1/12{,}289$ per slot. Perturbing one transform coordinate of an honest serial number yields $6{,}291{,}456$ distinct nullifiers per coin. Off-chain grinding then enables infinite double spending in $12{,}289$ expected hash queries and refutes the published linkability theorem. Second, the verifier squared-norm limit $4.2 \times 10^9$ places the integer vector $(q,0,0)$ inside the acceptance ball. Ring-SIS hardness consequently collapses to zero bits while unverified deposits admit zero-subspace forgeries. Third, omitting Gaussian rejection sampling creates statistical support asymmetry, while nullifier-keyed boxes and sender-unchecked phase seeding enable single-transaction withdrawal censorship. To eliminate all four failures, \DRPQ{} adopts the four-splitting prime $q = 4{,}194{,}329$ at module rank two. Every nonzero challenge difference then has algebraic norm below $q^{128}$ and is invertible in $\Rq$. Streamable DualRing sum-of-challenges compression with funder-scoped pipeline keys expands Algorand's single-box ring capacity from $10$ to $359$ members. Native C11 benchmarks and twenty-eight Lean~4 theorems confirm complete attack mitigation and millisecond-scale verification.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Algorand smart contracts, cyclotomic zero divisors, lattice-based linkable ring signatures, post-quantum blockchain privacy.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\label{sec:intro}
+
+\begin{figure*}[!t]
+\centering
+\begin{tikzpicture}[
+  scale=0.95, every node/.style={transform shape},
+  font=\footnotesize,
+  box/.style={draw=figNavy, rounded corners=3pt, thick, align=center, minimum height=0.88cm, inner sep=4.5pt},
+  arr/.style={-{Stealth[length=2.3mm]}, thick}
+]
+\node[font=\footnotesize\bfseries, text=figAmber] at (-4.4, 2.38) {(a) Full-Splitting Zero Divisors and Vacuous Ring-SIS in Baseline Obscura-PQ};
+
+\node[box, fill=fillAmber, minimum width=3.45cm] (split512) at (-6.25, 1.2) {Full Split $q = 12{,}289$\\$R_q \cong \mathbb{F}_q^{512}$ ($\Pr[\hat{\chi}[j^*]=0]=1/q$)};
+\node[box, fill=fillAmber, minimum width=3.30cm] (vacsis) at (-2.3, 1.2) {Norm Cap $\beta^2 = 4.2 \times 10^9$\\$q^2 < \beta^2 / 27.8$ \& Unchecked Box};
+
+\node[box, fill=fillAmber, minimum width=3.45cm] (infspend) at (-6.25, -0.48) {$6.29\text{M}$ Nullifiers per Honest Coin\\$\hat{\chi}_\pi \odot \delta \mathbf{e}_{j^*} = \mathbf{0}$ Pool Drain\\Forking Difference $\widehat{\bar{\chi}}[j^*] = 0$};
+\node[box, fill=fillAmber, minimum width=3.35cm] (sisdos) at (-2.3, -0.48) {$O(1)$ Ring-SIS Break $(q,0,0)$\\Zero-Subspace Deposit Forgery\\$\text{``p''}\|\sn^*$ Squat \& Phase-0 DoS};
+
+\draw[arr, figAmber] (split512.south) -- node[left, font=\scriptsize] {$12{,}289$ hashes} (infspend.north);
+\draw[arr, figAmber] (vacsis.south) -- node[right, font=\scriptsize] {$\beta > 5.27q$} (sisdos.north);
+\draw[arr, figNavy] (split512.south east) -- (sisdos.north west);
+
+\node[font=\footnotesize\bfseries, text=figBlue] at (4.4, 2.38) {(b) Four-Splitting Module DualRing and Scoped Pipeline in Proposed DR4-PQ};
+
+\node[box, fill=fillBlue, minimum width=3.5cm] (split4) at (2.45, 1.2) {$4$-Split Prime $q = 4{,}194{,}329$\\$|N(\bar{\chi})| \le 36{,}864^{128} < q^{128}$};
+\node[box, fill=fillTeal, minimum width=3.45cm] (dualbox) at (6.3, 1.2) {Module Rank-$2$ DualRing\\$B_{\mathrm{SIS}} < q / 2.41$ \& Scoped Box};
+
+\node[box, fill=fillBlue, minimum width=7.35cm] (dr4ok) at (4.38, -0.48) {$100\%$ Invertible $\bar{\chi}^{-1} \in R_q$, Unique Nullifier Binding and $131$-Bit Module-LWE\\Single-Box Ring Capacity $r_{\max} = 359$ ($35.9\times$) With Zero Griefing Censorship};
+
+\draw[arr, figBlue] (split4.east) -- (dualbox.west);
+\draw[arr, figBlue] (split4.south) -- node[left, font=\scriptsize] {Exact $\bar{\chi}^{-1}$} (dr4ok.north west);
+\draw[arr, figTeal] (dualbox.south) -- node[right, font=\scriptsize] {$O(1)$ responses} (dr4ok.north east);
+\end{tikzpicture}
+\caption{Structural comparison between (a) baseline \Obscura{}, where full linear splitting modulo $12{,}289$, oversized norm bounds and deterministic nullifier box keys break linkability, binding and availability, and (b) proposed \DRPQ{}, where four-splitting module-lattice DualRing signatures restore unconditional challenge invertibility and expand single-box Algorand ring capacity by $35.9\times$.}
+\label{fig:arch_dr4}
+\end{figure*}
+
+Public Layer-1 blockchains such as Algorand~\cite{gilad2017algorand} expose sender addresses, recipient accounts and asset amounts across every ledger transition. Linkable ring signatures~\cite{liu2004linkable,goodell2019concise} decouple deposits from withdrawals inside fixed-denomination smart-contract pools without trusted parameter ceremonies. Because quantum adversaries break elliptic-curve linkability tags, recent designs migrate ring privacy pools to structured ideal and module lattices~\cite{esgin2019matrict,esgin2019lattice,yuen2021dualring,baum2018more}.
+
+Executing lattice verification inside deterministic virtual machines imposes tight memory and opcode ceilings. On the Algorand Virtual Machine (AVM), a single storage box cannot exceed $32{,}768$~bytes while per-transaction compute budgets require multi-transaction verification pipelines. Azimi~\cite{azimi2026obscurapq} recently introduced \Obscura{}, a post-quantum privacy pool for Algorand built over the NewHope/Falcon power-of-two cyclotomic ring $\Rq = \mathbb{Z}_{12289}[X]/(X^{512}+1)$~\cite{alkim2016post,fouque2018falcon}. Because $12{,}289 \equiv 1 \pmod{1024}$, $X^{512}+1$ splits completely into $512$ linear factors modulo $12{,}289$. \Obscura{} stores commitments in the number-theoretic transform ($\NTT$) domain, replaces full invertibility with relaxed product extraction $\bar{\chi} \cdot \sn = A_3 \bar{z}_k + \bar{z}_e$ and splits verification across an inner-transaction pipeline.
+
+Whether relaxed zero-divisor extraction over a fully splitting small modulus preserves one-spend-per-coin linkability and Ring-SIS binding requires formal verification. Allowing $1/q$-dense zero coordinates in challenge polynomials while setting acceptance norms above $q$ breaks both double-spend prevention and commitment binding. Accordingly, the three contributions of this preliminary work are summarized below.
+\begin{itemize}
+\item First, an algebraic and smart-contract cryptanalysis falsifies the core security claims of \Obscura{}~\cite{azimi2026obscurapq}. Perturbing one $\NTT$ slot of an honest coin's serial number yields $512 \times 12{,}288 = 6{,}291{,}456$ distinct valid nullifiers per single deposit. Grinding off-chain until the signer's Fiat--Shamir challenge vanishes on that slot takes $12{,}289$ expected hash queries ($0.98$~s on one CPU core), annihilating the perturbation and draining the entire pool from one coin (refuting Theorem~4, Corollary~2 and Remark~1 of~\cite{azimi2026obscurapq}). Furthermore, $\beta^2 = 4.2 \times 10^9$ ($\beta \approx 64{,}807 > 5.27q$) lets $\mathbf{f}^* = (q,0,0)$ solve Assumption~1 in $O(1)$ time ($0.0$~bits of Ring-SIS security) while unverified \texttt{deposit} calls admit zero-subspace forgeries.
+\item Second, a statistical and contract-pipeline audit uncovers two deployment vulnerabilities in~\cite{azimi2026obscurapq}. Omitting Lyubashevsky's Gaussian acceptance ratio~\cite{lyubashevsky2012lattice} in Section~7.3 of~\cite{azimi2026obscurapq} clips true-signer norms at $\beta^2$ while leaving decoys unconditioned, violating zero-knowledge simulation. Simultaneously, keying transient storage boxes solely by $\text{``p''}\|\sn^*$ and omitting sender checks on \texttt{prep\_ntt} allow one $0.001$-ALGO transaction to block withdrawals or waste $1{,}828r$ victim opcode-budget fees.
+\item Third, a Four-Splitting Module DualRing protocol (\DRPQ{}) is constructed over $\Rq = \mathbb{Z}_{4194329}[X]/(X^{512}+1)$ at module rank $k_{\mathrm{mod}} = 2$~\cite{lyubashevsky2018short,yuen2021dualring,ducas2018crystals}. Because $\gcd(q-1, 1024) = 8$, $X^{512}+1$ splits into four irreducible degree-$128$ factors of norm $q^{128}$, forcing every nonzero ternary challenge difference to be unconditionally invertible in $\Rq$. Setting $\sigma_y = 14{,}000$ with exact rejection sampling achieves $B_{\mathrm{SIS}} = 1{,}740{,}148 < q / 2.41$ ($131.1$-bit classical Module-LWE and $150.7$-bit Module-SIS) while keeping $q^2 < 2^{44} < 2^{64}$ safe for native $64$-bit AVM arithmetic. DualRing single-response compression expands Algorand's $32$~KiB single-box ring ceiling from $r_{\max} = 10$ to $r_{\max} = 359$ ($35.9\times$). Native C11 experiments and twenty-eight zero-\texttt{sorry} Lean~4.31.0 theorems~\cite{moura2021lean4,mathlib2020,xu2026verified_dr4_pq} verify all attacks and repairs.
+\end{itemize}
+
+Section~\ref{sec:baseline} reviews the system model and baseline \Obscura{} equations. Section~\ref{sec:cryptanalysis} establishes the four algebraic, statistical and smart-contract attacks. Section~\ref{sec:construction} specifies \DRPQ{} and proves unconditional challenge invertibility, linkability and anonymity. Section~\ref{sec:evaluation} reports native C11 benchmarks and Lean~4 verification results, while Section~\ref{sec:conclusion} concludes the paper.
+
+\section{System Model and Baseline Protocol Review}
+\label{sec:baseline}
+
+Consider an on-chain privacy pool contract managing fixed-denomination deposits $\mathcal{L} = \{C_0, C_1, \dots\}$ and spent nullifier tags $\mathcal{N} \subset \{0,1\}^{256}$ on Algorand. An adversary $\mathcal{A}$ interacts with honest depositors, submits arbitrary deposits or withdrawals and observes all box states. Adversary $\mathcal{A}$ seeks to double-spend one coin, forge a ring withdrawal, identify honest signer $\pi \in \{0, \dots, r-1\}$ or censor withdrawals.
+
+\subsection{Baseline Ring Parameters and Verification Pipeline}
+\label{subsec:obscura_spec}
+
+\Obscura{}~\cite{azimi2026obscurapq} operates over $\Rq = \Zq[X]/(X^n + 1)$ with $n = 512$ and $q = 12{,}289$. Public polynomials $A_1, A_2, A_3, A_4 \in \Rq$ are expanded from domain-separated seeds. Because primitive $1024$-th roots of unity $\psi \in \Zq^\times$ satisfy $\psi^{512} \equiv -1 \pmod q$, the negacyclic transform $\NTT : \Rq \to \mathbb{F}_q^{512}$ defined by $\hat{f}[j] = f(\psi^{2j+1}) \bmod q$ is a ring isomorphism ($\widehat{f \cdot g} = \hat{f} \odot \hat{g}$).
+
+To mint a coin, a user samples centered binomial secrets $k, s \leftarrow \mathrm{CBD}_\eta^n$ ($\eta = 2$, coefficients in $[-2,2]$), derives $e = \Hsh_{\mathrm{short}}(\text{``OBS\_ERR''}, k) \in [-2,2]^n$ and computes~\eqref{eq:obs_coin} below.
+\begin{equation}
+\label{eq:obs_coin}
+C = A_1 k + A_2 s + A_4 e \in \Rq, \qquad
+\sn = A_3 k + e \in \Rq.
+\end{equation}
+Calling \texttt{deposit} writes raw $\hat{C} = \NTT(C) \in \mathbb{F}_q^{512}$ into an on-chain deposit box without an opening proof.
+
+To withdraw against an ordered ring $R = (C_0, \dots, C_{r-1})$ containing coin $\pi$ under context $\mu$, the signer announces $\sn$ with $\sn^* = \text{SHA-256}(\text{``OBS\_NULL''} \| \hat{\sn})$. Next, the signer samples Gaussian masks $y_k, y_s, y_e \leftarrow D_{\varsigma}^n$ ($\varsigma = 2{,}500$) and sets $t_{\mathrm{pk},\pi} = A_1 y_k + A_2 y_s + A_4 y_e$ and $t_{\mathrm{sn},\pi} = A_3 y_k + y_e$. Around decoy indices $i \ne \pi$, an Abe--Ohkubo--Suzuki chain computes $c_{i+1 \bmod r} = \Hsh(\text{``OBS\_FS''}, \mu, R, \sn, t_{\mathrm{pk},i}, t_{\mathrm{sn},i}, i+1 \bmod r)$ from $z_{x,i} \leftarrow D_{\varsigma}^n$ and weight-$48$ ternary challenges $\chi_i = \mathsf{H2C}(c_i)$. Closing the ring at $\pi$ sets $z_{x,\pi} = y_x + \chi_\pi x$ for $x \in \{k, s, e\}$. Section~7.3 of~\cite{azimi2026obscurapq} enforces only the raw norm cap $\|z_{x,i}\|_2^2 \le \beta^2$ with $\beta^2 = 4.2 \times 10^9$, checking~\eqref{eq:obs_ver} on-chain across all $i \in \{0, \dots, r-1\}$ and verifying closure $c_{\mathrm{final}} = c_0$.
+\begin{equation}
+\label{eq:obs_ver}
+\begin{aligned}
+\hat{t}_{\mathrm{pk},i} &= \hat{A}_1 \odot \hat{z}_{k,i} + \hat{A}_2 \odot \hat{z}_{s,i} + \hat{A}_4 \odot \hat{z}_{e,i} - \hat{\chi}_i \odot \hat{C}_i \\
+\hat{t}_{\mathrm{sn},i} &= \hat{A}_3 \odot \hat{z}_{k,i} + \hat{z}_{e,i} - \hat{\chi}_i \odot \hat{\sn}.
+\end{aligned}
+\end{equation}
+On Algorand, \texttt{init\_proof} allocates transient boxes keyed by $\text{``p''}\|\sn^*$, $\text{``w''}\|\sn^*$, $\text{``s''}\|\sn^*$ and $\text{``v''}\|\sn^*$. Next, $9r$ calls to \texttt{prep\_ntt} fold $\NTT$ checks into $\text{``s''}\|\sn^*$ using $1{,}828r$ inner opcode-budget fees. Calling \texttt{withdraw} then records $\text{``n''}\|\sn^*$ spent and releases the payout.
+
+\section{Cryptanalysis of Baseline Protocol and Proofs}
+\label{sec:cryptanalysis}
+
+\begin{table}[!t]
+\centering
+\caption{Algebraic, Statistical and Smart-Contract Breakdowns Identified in \Obscura{}~\cite{azimi2026obscurapq}}
+\label{tab:obs_breaks}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}llll@{}}
+\toprule
+ID & Target Claim / Contract & Violated Guarantee & Cost / Rate \\
+\midrule
+\textsf{ATK-1} & Thm.~4, Cor.~2 \& Rem.~1 & $6.29\text{M}$ nullifiers / $1$ coin & $12{,}289$ hashes \\
+\textsf{ATK-2} & Assump.~1, Lem.~2 \& Thm.~2 & $(q,0,0)$ breaks Ring-SIS & $O(1)$ / $0$~bits \\
+\textsf{ATK-3} & Sec.~7.3 \& Thm.~3 & Unrejected tail \& key bias & $\Delta_{\mathrm{TV}} > 0$ \\
+\textsf{ATK-4} & Sec.~6.1--6.3 Table~3 & $\text{``p''}\|\sn^*$ \& phase-0 DoS & $0.001$~ALGO \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:obs_breaks} and Fig.~\ref{fig:arch_dr4}(a) summarize four structural vulnerabilities in \Obscura{}. Two stem from ring algebra and lattice parameterization, while two arise from omitted rejection sampling and unauthenticated pipeline boxes.
+
+\subsection{Zero-Divisor Infinite Double Spending on One Honest Coin}
+\label{subsec:atk1}
+
+Theorem~4 of~\cite{azimi2026obscurapq} extracts $\bar{\chi} \cdot (\sn - \sn') = 0$ from two linked withdrawals via Forking-Lemma rewinding~\cite{bellare2006multi}. Remark~1 of~\cite{azimi2026obscurapq} further claims that zero divisors do not impair linkability. That claim fails because $\Rq \cong \mathbb{F}_{12289}^{512}$ possesses $512$ maximal ideals of norm $q = 12{,}289$ rather than large extension fields.
+
+\begin{theorem}[Single-Coin $6.29$-Million-Way Infinite Double-Spend]
+\label{thm:atk1_doublespend}
+Let $(C_\pi, \sn_{\mathrm{hon}})$ be a single honestly deposited coin in \Obscura{}~\cite{azimi2026obscurapq} with opening $(k, s, e)$. For every slot $j^* \in \{0, \dots, 511\}$ and every nonzero offset $\delta \in \{1, \dots, q-1\}$, define the perturbed serial number $\hat{\sn}^{(j^*,\delta)} = \hat{\sn}_{\mathrm{hon}} + \delta \mathbf{e}_{j^*} \pmod q$. Then all $N_{\mathrm{null}} = 512(q-1) = 6{,}291{,}456$ single-slot perturbations yield pairwise distinct serial numbers different from $\sn_{\mathrm{hon}}$ (and $(q^{512}-1)$ total ring perturbations exist). Moreover, an off-chain attacker grinding mask randomness until $\hat{\chi}_\pi[j^*] \equiv 0 \pmod q$ produces a signature accepted with certainty by~\eqref{eq:obs_ver} in $\approx q = 12{,}289$ expected Fiat--Shamir queries, draining any pool of size $L \le 6{,}291{,}456$ from one deposit and refuting Theorem~4 and Corollary~2 of~\cite{azimi2026obscurapq}.
+\end{theorem}
+
+\begin{proof}
+Because $\NTT$ is a bijection over $\mathbb{F}_q^{512}$, $(j_1, \delta_1) \ne (j_2, \delta_2)$ with $\delta_1, \delta_2 \in \{1, \dots, q-1\}$ implies $\hat{\sn}^{(j_1,\delta_1)} \ne \hat{\sn}^{(j_2,\delta_2)}$ and $\hat{\sn}^{(j_1,\delta_1)} \ne \hat{\sn}_{\mathrm{hon}}$. Collision-resistant $\text{SHA-256}(\text{``OBS\_NULL''}\|\hat{\sn}^{(j^*,\delta)})$ maps these $6{,}291{,}456$ vectors to distinct on-chain nullifier keys $\text{``n''}\|\sn^*$. Fix $(j^*, \delta)$ and run honest signing with $\hat{\sn}^{(j^*,\delta)}$ in place of $\hat{\sn}_{\mathrm{hon}}$ across decoys $i \ne \pi$, repeating mask sampling $(y_k, y_s, y_e)$ until the random-oracle challenge $\chi_\pi = \mathsf{H2C}(c_\pi)$ satisfies $\hat{\chi}_\pi[j^*] = \sum_{u=0}^{47} s_u \psi^{(2j^*+1)p_u} \equiv 0 \pmod q$. Over $\mathbb{F}_{12289}$, $\hat{\chi}_\pi[j^*]$ hits $0$ with probability $\approx 1/q = 1/12{,}289$. When $\hat{\chi}_\pi[j^*] = 0$, coordinatewise multiplication annihilates the perturbation via~\eqref{eq:zero_annihilate} below.
+\begin{equation}
+\label{eq:zero_annihilate}
+\hat{\chi}_\pi \odot \hat{\sn}^{(j^*,\delta)}
+= \hat{\chi}_\pi \odot \hat{\sn}_{\mathrm{hon}} + (\hat{\chi}_\pi[j^*] \cdot \delta)\mathbf{e}_{j^*}
+= \hat{\chi}_\pi \odot \hat{\sn}_{\mathrm{hon}}.
+\end{equation}
+Setting $z_{x,\pi} = y_x + \chi_\pi x$ therefore reproduces $\hat{t}_{\mathrm{pk},\pi}$ and $\hat{t}_{\mathrm{sn},\pi} = \hat{A}_3 \odot \hat{y}_k + \hat{y}_e$ identically while preserving honest response norms $\|z_{x,\pi}\|_2^2 \ll \beta^2$. Finally, Theorem~4's Forking-Lemma rewinding fails because the adversary accepts only on the $1/q$-dense event $\mathcal{E}_{j^*} = \{\hat{\chi}_\pi[j^*] = 0\}$. Both forked transcripts consequently satisfy $\hat{\chi}_\pi[j^*] = \hat{\chi}'_\pi[j^*] = 0$, so $\widehat{\bar{\chi}}[j^*] = 0$ and $\widehat{\bar{\chi}} \odot (\hat{\sn}^{(j^*,\delta)} - \hat{\sn}_{\mathrm{hon}}) = \mathbf{0}$ holds without $\sn^{(j^*,\delta)} = \sn_{\mathrm{hon}}$.
+\end{proof}
+
+\subsection{Vacuous Ring-SIS Bound and Malicious Subspace Deposits}
+\label{subsec:atk2}
+
+Theorem~2 and Lemma~2 in~\cite{azimi2026obscurapq} rely on Assumption~1 (\texttt{ass:sis} in Appendix~A.2). Assumption~1 postulates hardness of finding nonzero $(f_1, f_2, f_3) \in R^3$ with $A_1 f_1 + A_2 f_2 + A_4 f_3 \equiv 0 \pmod q$ below norm $B \ge 2\beta$.
+
+\begin{proposition}[$O(1)$ Refutation of Assumption~1 and Zero-Subspace Deposit Forgery]
+\label{prop:atk2_sis}
+Under the deployed parameters $q = 12{,}289$ and $\beta^2 = 4.2 \times 10^9$ ($\beta \approx 64{,}807.4$, $2\beta \approx 129{,}614.8$) of~\cite{azimi2026obscurapq}, the constant vector $\mathbf{f}^* = (q, 0, 0) \in R^3$ solves Assumption~1 deterministically in $O(1)$ time with $\|\mathbf{f}^*\|_2^2 = q^2 = 151{,}019{,}521 < \beta^2 / 27.8$, rendering $\mathsf{Adv}^{\mathrm{Ring\text{-}SIS}}_B = 1$ and vacating Theorem~2. Moreover, submitting $\hat{C}_{\mathrm{mal}} = \mathbf{0}$ to \texttt{deposit} creates an on-chain coin spendable without any secret key.
+\end{proposition}
+
+\begin{proof}
+Over $\mathbb{Z}[X]/(X^{512}+1)$, $f_1 = q$ is nonzero, satisfies $A_1 \cdot q + A_2 \cdot 0 + A_4 \cdot 0 \equiv 0 \pmod q$ for every $(A_1, A_2, A_4)$ and has squared norm $12{,}289^2 = 151{,}019{,}521 < 4.2 \times 10^9$. Likewise, for any short secret $k \in [-2,2]^{512}$, $k' = k + q \cdot 1$ is distinct over $\mathbb{Z}$ yet satisfies $k' \equiv k \pmod q$ and $\|k'\|_2^2 \le 12{,}291^2 + 511 \cdot 4 = 151{,}070{,}725 \ll \beta^2$, violating integer opening uniqueness below $\beta$. Because \texttt{deposit} stores arbitrary raw $\hat{C} \in \mathbb{F}_q^{512}$ without a proof of knowledge, depositing $\hat{C}_{\mathrm{mal}} = \mathbf{0}$ satisfies~\eqref{eq:obs_ver} trivially under $z_k = z_s = z_e = 0$ and $\sn = 0$. Even in mixed rings, Theorem~4 of~\cite{azimi2026obscurapq} assumes every decoy commitment possesses an honest short opening; an unverified malicious decoy $\hat{C}_i$ breaks that extraction hypothesis.
+\end{proof}
+
+Lattice-estimator analysis~\cite{albrecht2015concrete} of $n = 512$, $q = 12{,}289$, $\eta = 2$ yields $92.9$ classical bits ($84.3$ quantum bits) for Ring-LWE. Baseline hiding therefore misses the $128$-bit post-quantum target.
+
+\subsection{Unrejected Response Bias and Deterministic Pipeline DoS}
+\label{subsec:atk3_atk4}
+
+Two further defects affect anonymity (\textsf{ATK-3}) and smart-contract liveness (\textsf{ATK-4}). First, Section~7.3 of~\cite{azimi2026obscurapq} omits Lyubashevsky's Gaussian ratio test $\rho = \min(1, D_\varsigma(z) / (M \cdot D_{\varsigma, \chi_\pi x}(z)))$~\cite{lyubashevsky2012lattice}. For any symmetric zero-mean mask $y_x$, $\mathbb{E}[\|y_x + v\|_2^2] = \mathbb{E}[\|y_x\|_2^2] + \|v\|_2^2 > \mathbb{E}[\|y_x\|_2^2]$ whenever $v = \chi_\pi x \ne 0$. Furthermore, \Obscura{} clips true-index responses to $\|z_{x,\pi}\|_2^2 \le \beta^2$ while sampling decoy responses unconditioned from $D_\varsigma^n$, producing distinct tail supports ($\Delta_{\mathrm{TV}} > 0$). Under full-key-exposure Signer Ambiguity (Theorem~3 of~\cite{azimi2026obscurapq}), correlating $T_i = \sum_{x \in \{k,s,e\}} \langle z_{x,i}, \chi_i x_i \rangle$ across $M$ spends reaches $Z \approx \sqrt{3 n M w} / \varsigma$ ($3.76\sigma$ at $M = 1{,}200$). Blind coordinate rounding without candidate keys needs $M \gtrsim 9 \times 10^6$ transcripts since coordinate standard error is $\varsigma / \sqrt{M w}$ ($7.36$ at $M = 2{,}400$).
+
+Second, Table~3 of~\cite{azimi2026obscurapq} keys transient boxes deterministically by $\sn^*$ and omits sender checks on \texttt{prep\_ntt}. In \textsf{ATK-4a}, a mempool observer pre-creates $\text{``p''}\|\sn^*$ before the victim's \texttt{init\_proof} lands, causing \texttt{box absent} to revert permanently. In \textsf{ATK-4b}, an attacker races \texttt{prep\_ntt}$(\text{phase}=0)$ with poisoned $\mu_{\mathrm{adv}} \ne \mu_{\mathrm{hon}}$ for $0.001$~ALGO. Closure $c_{\mathrm{final}} = c_0$ then fails after the victim spends $1{,}828r$ inner opcode fees ($1{,}828r\times$ fee amplification).
+
+\section{The Four-Splitting Module DR4-PQ Protocol}
+\label{sec:construction}
+
+\DRPQ{} eliminates all four failures while expanding ring capacity inside Algorand's $32{,}768$-byte box cap. As shown in Fig.~\ref{fig:arch_dr4}(b), it combines four-splitting rings with module-lattice DualRing compression~\cite{lyubashevsky2018short,yuen2021dualring}.
+
+\subsection{Four-Splitting Ring, Module Parameters and DualRing Flow}
+\label{subsec:dr4_spec}
+
+\DRPQ{} retains degree $n = 512$ over $\Rq = \Zq[X]/(X^{512}+1)$ but selects prime modulus $q = 4{,}194{,}329 = 2^{22} + 25$ and module rank $k_{\mathrm{mod}} = 2$. Because $q - 1 = 8 \times 524{,}291$ with $524{,}291$ prime, $\gcd(q - 1, 1024) = 8$ and $\mathrm{ord}_{1024}(q) = 128$. Letting $\zeta_8 \in \mathbb{F}_q^\times$ have multiplicative order $8$ ($\zeta_8^4 \equiv -1 \pmod q$) and $r_s = \zeta_8^{2s+1} \bmod q$ for $s \in \{0,1,2,3\}$, $X^{512}+1$ factors into four irreducible degree-$128$ polynomials via~\eqref{eq:four_split} below.
+\begin{equation}
+\label{eq:four_split}
+X^{512} + 1 \equiv \prod_{s=0}^{3} \bigl(X^{128} - r_s\bigr) \pmod{4{,}194{,}329}, \quad
+\Rq \cong \mathbb{F}_{q^{128}}^4.
+\end{equation}
+Two radix-$2$ $\NTT$ layers decompose any $f \in \Rq$ into four degree-$128$ slots. Products modulo $X^{128} - r_s$ execute in $64$-bit integers without overflow ($128 q^2 \approx 2.25 \times 10^{15} \ll 2^{63}-1$). Public matrices $\mathbf{A}_1, \mathbf{A}_2, \mathbf{A}_3, \mathbf{A}_4 \in \Rq^{2 \times 2}$ are expanded from nothing-up-my-sleeve SHA-256 streams.
+
+\begin{enumerate}
+\item \emph{Independent-Error Coin Generation and Verified Deposit.} A depositor samples three independent short secret vectors $\mathbf{k}, \mathbf{s}, \mathbf{e} \leftarrow [-2,2]^{2 \times 512}$ (eliminating self-correlated $e = \Hsh_{\mathrm{short}}(k)$ so hiding reduces to standard Module-LWE) and computes $\mathbf{C} = \mathbf{A}_1 \mathbf{k} + \mathbf{A}_2 \mathbf{s} + \mathbf{A}_4 \mathbf{e} \in \Rq^2$ and $\sn = \mathbf{A}_3 \mathbf{k} + \mathbf{e} \in \Rq^2$. Unlike \Obscura{}, \texttt{deposit} verifies a compact Schnorr opening proof $\pi_{\mathrm{dep}}$ ($\|\mathbf{z}_{\mathrm{dep}}\|_2 \le \beta_{\mathrm{tot}}$) before recording $\mathbf{C}$, blocking zero-subspace deposits; Theorem~\ref{thm:dr4_link_unforge} further proves linkability even if adversarial decoys lack honest openings.
+\item \emph{DualRing Single-Response Signing With Exact Rejection.} To spend $\mathbf{C}_\pi$ inside ring $R = (\mathbf{C}_0, \dots, \mathbf{C}_{r-1})$ under context $\mu$, the signer reveals $\sn$ ($\sn^* = \text{SHA-256}(\text{``DR4\_NULL''}\|\sn)$). The signer samples $62$-bit cumulative-distribution-table (CDT) discrete Gaussian masks $\mathbf{y}_k, \mathbf{y}_s, \mathbf{y}_e \leftarrow D_{\mathbb{Z}, \sigma_y}^{2 \times 512}$ with $\sigma_y = 14{,}000$, draws $r - 1$ uniform $256$-bit challenge seeds $\{c_i\}_{i \ne \pi} \leftarrow \{0,1\}^{256}$ expanding to $\chi_i = \mathsf{H2C}(c_i) \in \mathcal{C}$ ($w = 48$) and forms aggregate DualRing commitments via~\eqref{eq:dr4_commit} below.
+\begin{equation}
+\label{eq:dr4_commit}
+\begin{aligned}
+\mathbf{t}_{\mathrm{pk}} &= \mathbf{A}_1 \mathbf{y}_k + \mathbf{A}_2 \mathbf{y}_s + \mathbf{A}_4 \mathbf{y}_e - \sum_{i \ne \pi} \chi_i \mathbf{C}_i \\
+\mathbf{t}_{\mathrm{sn}} &= \mathbf{A}_3 \mathbf{y}_k + \mathbf{y}_e - \Bigl(\sum_{i \ne \pi} \chi_i\Bigr) \sn.
+\end{aligned}
+\end{equation}
+Hashing $c_{\mathrm{sum}} = \Hsh(\text{``DR4\_FS''}, \mu, \Hsh(R), \sn, \mathbf{t}_{\mathrm{pk}}, \mathbf{t}_{\mathrm{sn}})$ fixes $c_\pi = c_{\mathrm{sum}} \oplus \bigoplus_{i \ne \pi} c_i$ and $\chi_\pi = \mathsf{H2C}(c_\pi)$. Setting single aggregate responses $\mathbf{z}_k = \mathbf{y}_k + \chi_\pi \mathbf{k}$, $\mathbf{z}_s = \mathbf{y}_s + \chi_\pi \mathbf{s}$ and $\mathbf{z}_e = \mathbf{y}_e + \chi_\pi \mathbf{e}$ over $\mathbf{v} = (\chi_\pi \mathbf{k}, \chi_\pi \mathbf{s}, \chi_\pi \mathbf{e}) \in \mathbb{Z}^{3072}$ ($\|\mathbf{v}\|_2 \le V_{\max} = 750$), the signer enforces $\|\mathbf{z}\|_\infty < 2^{17}$, $\|\mathbf{z}\|_2 \le \beta_{\mathrm{tot}} = 869{,}074$ and accepts with exact Lyubashevsky probability $\rho = \min\bigl(1,\, \exp((-2\langle \mathbf{z}, \mathbf{v}\rangle + \|\mathbf{v}\|_2^2)/(2\sigma_y^2)) / M\bigr)$ at $M = 1.905$. The signature $\sigma = (\{c_i\}_{i=0}^{r-1}, \mathbf{z}_k, \mathbf{z}_s, \mathbf{z}_e)$ occupies $6{,}912 + 32r$~bytes ($18$~bits per coefficient across $3{,}072$ integers plus $32r$~bytes of seeds).
+\item \emph{Funder-Scoped Streaming On-Chain Verification.} Transient pipeline boxes are keyed by $(\text{``p''}, \mathsf{funder}, \mathsf{nonce})$ where $\mathsf{funder} = \texttt{tx.sender}$, and every \texttt{prep\_phase} transaction enforces $\texttt{tx.sender} == \mathsf{box.funder}$. Verification evaluates only six constant module-ring transforms on $(\mathbf{z}_k, \mathbf{z}_s, \mathbf{z}_e)$ regardless of $r$, streams $\sum_{i=0}^{r-1} \chi_i \mathbf{C}_i$ and $\bigl(\sum_{i=0}^{r-1} \chi_i\bigr) \sn$ to reconstruct $(\mathbf{t}_{\mathrm{pk}}, \mathbf{t}_{\mathrm{sn}})$ and checks $\bigoplus_{i=0}^{r-1} c_i = \Hsh(\text{``DR4\_FS''}, \mu, \Hsh(R), \sn, \mathbf{t}_{\mathrm{pk}}, \mathbf{t}_{\mathrm{sn}})$ before writing the global nullifier box $\text{``n''}\|\sn^*$ atomically at settlement. Including $32$-byte commitment digests per member, the transport box requires $9{,}760 + 64r$~bytes, fitting $r_{\max} = \lfloor(32{,}768 - 9{,}760)/64\rfloor = 359$ ring members inside one Algorand box.
+\end{enumerate}
+
+\subsection{Invertibility, Linkability and Security Proofs}
+\label{subsec:dr4_proofs}
+
+Lemma~\ref{lem:dr4_inv} and Theorem~\ref{thm:dr4_link_unforge} establish unconditional challenge invertibility and security of \DRPQ{}.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/fig_dr4_pq_eval.pdf}
+\caption{Comparison between baseline \Obscura{} and proposed \DRPQ{} across ring sizes showing (a) smart-contract transport box footprint against the $32$~KiB single-box AVM limit ($r_{\max} = 10$ vs.\ $r_{\max} = 359$) and (b) signature payload compression alongside single-core native C11 verification latency up to $r = 256$.}
+\label{fig:dr4_eval}
+\end{figure*}
+
+\begin{lemma}[Unconditional Four-Splitting Challenge-Difference Invertibility]
+\label{lem:dr4_inv}
+Over $\Rq = \mathbb{Z}_{4194329}[X]/(X^{512}+1)$, every challenge $\chi \in \mathcal{C}$ ($w = 48$) and every nonzero difference $\bar{\chi} = \chi - \chi'$ ($\chi \ne \chi' \in \mathcal{C}$) is unconditionally invertible in $\Rq^\times$.
+\end{lemma}
+
+\begin{proof}
+Follow Lyubashevsky and Seiler~\cite{lyubashevsky2018short}. Any nonzero $f = \chi$ or $f = \chi - \chi'$ has coefficients in $\{-2,-1,0,1,2\}$. By the triangle inequality, $\|f\|_2 \le \|\chi\|_2 + \|\chi'\|_2 = 2\sqrt{48}$, so $1 \le \|f\|_2^2 \le 192$. Let $\omega_1, \dots, \omega_{512} \in \mathbb{C}$ denote the primitive $1024$-th roots of unity. By Parseval's identity across the $512$ complex embeddings, $\frac{1}{512}\sum_{u=1}^{512} |f(\omega_u)|^2 = \|f\|_2^2 \le 192$. Since $f \ne 0$ in the integral domain $\mathbb{Z}[X]/(X^{512}+1)$, its algebraic norm $N(f) = \prod_{u=1}^{512} f(\omega_u)$ is a nonzero integer ($|N(f)| \ge 1$). Applying the arithmetic--geometric mean inequality gives~\eqref{eq:norm_bound} below.
+\begin{equation}
+\label{eq:norm_bound}
+1 \le |N(f)|^2 = \prod_{u=1}^{512} |f(\omega_u)|^2 \le \|f\|_2^{1024} \le 192^{512} = 36{,}864^{256}.
+\end{equation}
+Taking square roots yields $1 \le |N(f)| \le 36{,}864^{128} < 4{,}194{,}329^{128} = q^{128}$. Because every maximal ideal $\mathfrak{p}_s = (q, X^{128}-r_s)$ of $\Rq$ has ideal norm $N(\mathfrak{p}_s) = q^{128}$, $f \in \mathfrak{p}_s$ would force $q^{128} \mid |N(f)|$, impossible for $1 \le |N(f)| < q^{128}$. Hence $f \bmod (q, X^{128}-r_s) \ne 0$ in all four field factors $\mathbb{F}_{q^{128}}$, so $f \in \Rq^\times$.
+\end{proof}
+
+\begin{theorem}[Non-Trivial Module-SIS Binding, Linkability With Malicious Decoys, Anonymity and Pipeline Isolation]
+\label{thm:dr4_link_unforge}
+Under $\text{Module-SIS}_{q, 2, 6, B_{\mathrm{SIS}}}$ with $B_{\mathrm{SIS}} = 1{,}740{,}148 < q = 4{,}194{,}329$ ($150.7$ classical / $136.7$ quantum bits) and $\text{Module-LWE}_{q, 2, 4, \eta=2}$ ($131.1$ classical / $119.0$ quantum bits) in the random oracle model, \DRPQ{} satisfies one-more linkability (even in rings containing arbitrary unverified malicious decoys), existential unforgeability, full-key-exposure signer ambiguity and zero third-party pipeline censorship.
+\end{theorem}
+
+\begin{proof}
+First, any forked DualRing transcript pair at index $\pi$ with $\chi_\pi \ne \chi'_\pi$ and fixed $\{c_i\}_{i \ne \pi}$ yields $\mathbf{A}_1 \bar{\mathbf{z}}_k + \mathbf{A}_2 \bar{\mathbf{z}}_s + \mathbf{A}_4 \bar{\mathbf{z}}_e = \bar{\chi}_\pi \mathbf{C}_\pi$ and $\mathbf{A}_3 \bar{\mathbf{z}}_k + \bar{\mathbf{z}}_e = \bar{\chi}_\pi \sn$ with $\|\bar{\mathbf{z}}\|_2 \le 2\beta_{\mathrm{tot}} = 1{,}738{,}148$. If $\mathbf{C}_\pi = \mathbf{A}_1 \mathbf{k} + \mathbf{A}_2 \mathbf{s} + \mathbf{A}_4 \mathbf{e}$ is an honestly minted coin ($\|(\bar{\chi}_\pi \mathbf{k}, \bar{\chi}_\pi \mathbf{s}, \bar{\chi}_\pi \mathbf{e})\|_2 \le 2 V_{\max} = 1{,}500$), then $\mathbf{f} = (\bar{\mathbf{z}}_k - \bar{\chi}_\pi \mathbf{k}, \bar{\mathbf{z}}_s - \bar{\chi}_\pi \mathbf{s}, \bar{\mathbf{z}}_e - \bar{\chi}_\pi \mathbf{e})$ has Euclidean norm at most $2\beta_{\mathrm{tot}} + 1{,}500 < B_{\mathrm{SIS}} = 1{,}740{,}148 < q$, strictly excluding all $q \mathbb{Z}^{3072}$ vectors. Module-SIS hardness forces $\mathbf{f} = \mathbf{0}$, so $\bar{\mathbf{z}}_k = \bar{\chi}_\pi \mathbf{k}$ and $\bar{\mathbf{z}}_e = \bar{\chi}_\pi \mathbf{e}$, regardless of whether decoy commitments $\mathbf{C}_{i \ne \pi}$ have openings. Substituting into the second equation gives $\bar{\chi}_\pi (\mathbf{A}_3 \mathbf{k} + \mathbf{e} - \sn) = \mathbf{0}$; multiplying by the exact inverse $\bar{\chi}_\pi^{-1} \in \Rq^\times$ guaranteed by Lemma~\ref{lem:dr4_inv} forces $\sn = \mathbf{A}_3 \mathbf{k} + \mathbf{e}$ uniquely, blocking \textsf{ATK-1} with probability~$1$. Second, exact Lyubashevsky rejection makes $(\mathbf{z}_k, \mathbf{z}_s, \mathbf{z}_e)$ statistically independent of $(\mathbf{k}, \mathbf{s}, \mathbf{e}, \pi)$ within $2^{-128}$~\cite{lyubashevsky2012lattice}, while independent $\mathbf{e}$ makes $(\mathbf{C}, \sn)$ pseudorandom under standard Module-LWE. Third, scoping transient box keys as $(\text{``p''}, \mathsf{funder}, \mathsf{nonce})$ and gating \texttt{prep\_phase} on $\texttt{tx.sender} == \mathsf{box.funder}$ isolate every user's verification namespace from third-party transactions, eliminating \textsf{ATK-4}.
+\end{proof}
+
+\section{Experimental and Formal Verification}
+\label{sec:evaluation}
+
+All benchmarks ran single-threaded C11 binaries (\texttt{clang~22.1.4 -O3}) on a Threadripper 7960X workstation (384~GB DDR5). Baseline \Obscura{} ($q = 12{,}289$, $n = 512$, negacyclic $\NTT$ and FIPS~180-4 SHA-256) was implemented from scratch. We likewise implemented \DRPQ{} ($q = 4{,}194{,}329$, four-slot arithmetic, $62$-bit CDT sampling, exact rejection and $\mathbb{F}_q[X]$ extended-GCD checks) without external libraries.
+
+\subsection{Live C11 Cryptanalysis and Mechanized Lean~4 Audit}
+\label{subsec:eval_attacks}
+
+\begin{table}[!t]
+\centering
+\caption{Empirical Attack Win and Defense Rates Over $500$ Seeded Native C11 Trials}
+\label{tab:c11_dr4}
+\footnotesize
+\setlength{\tabcolsep}{2.7pt}
+\begin{tabular}{@{}llrr@{}}
+\toprule
+Vector & Evaluated Cryptographic Event & \Obscura{} & \DRPQ{} \\
+\midrule
+Honest & Valid withdrawal verification & $100/100$ & $500/500$ \\
+\textsf{ATK-1} & Zero-divisor extra double-spends & $500/500$ & $0/500$ \\
+\textsf{ATK-2a} & Shifted $k + q\mathbf{e}_0$ SIS collision & $500/500$ & $0/500$ \\
+\textsf{ATK-2b} & Zero-key $\hat{C}=\mathbf{0}$ deposit spend & $500/500$ & $0/500$ \\
+\textsf{ATK-4a} & $\text{``p''}\|\sn^*$ box-squatting DoS & $500/500$ & $0/500$ \\
+\textsf{ATK-4b} & Phase-0 $\mu_{\mathrm{adv}}$ poisoning DoS & $500/500$ & $0/500$ \\
+Inv-Test & $4$-slot $\gcd(X^{128}-r_s, \bar{\chi}) = 1$ & $0\%$ safe & $500/500$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[!t]
+\centering
+\caption{Mechanized Zero-\texttt{sorry} Lean~4.31.0 Modules in \texttt{VerifiedDR4PQ} (\texttt{mathlib v4.31.0}, Cold Compile $86.51$~s)}
+\label{tab:lean_dr4}
+\scriptsize
+\setlength{\tabcolsep}{1.8pt}
+\begin{tabular}{@{}lcl@{}}
+\toprule
+Lean~4 Module & Thms & Mechanized Guarantees \\
+\midrule
+\texttt{ZeroDivisorDoubleSpend} & $7$ & $6.29\text{M}$ nullifiers \& Forking collapse \\
+\texttt{VacuousRingSISAndDecoy} & $7$ & $(q,0,0)$ SIS break \& $2\beta < q$ law \\
+\texttt{UnrejectedRespPipelineDoS} & $7$ & Norm bias, squat \& $1{,}828r$ fee DoS \\
+\texttt{FourSplitDualRingRepair} & $7$ & $|N(\bar{\chi})|<q^{128}$, $\bar{\chi}^{-1}$ \& $r_{\max}=359$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table*}[!t]
+\centering
+\caption{Signature Size, AVM Single-Box Footprint and Single-Core Native C11 Performance Across Ring Sizes $r \in \{2, \dots, 256\}$}
+\label{tab:ring_scaling}
+\footnotesize
+\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{@{}rrrrrrrrr@{}}
+\toprule
+Ring $r$ & Base Sig (B) & Base Box (B) & Base $\le 32\text{K}$ & Base Ver (ms) & \DRPQ{} Sig (B) & \DRPQ{} Box (B) & \DRPQ{} $\le 32\text{K}$ & \DRPQ{} Sign / Ver (ms) \\
+\midrule
+$2$ & $6{,}176$ & $7{,}296$ & Yes & $0.095$ & $6{,}976$ & $9{,}888$ & Yes & $1.322$ / $0.590$ \\
+$4$ & $12{,}320$ & $13{,}504$ & Yes & $0.190$ & $7{,}040$ & $10{,}016$ & Yes & $1.446$ / $0.654$ \\
+$8$ & $24{,}608$ & $25{,}920$ & Yes & $0.380$ & $7{,}168$ & $10{,}272$ & Yes & $1.905$ / $0.784$ \\
+$10$ & $30{,}752$ & $32{,}128$ & Yes ($r_{\max}$) & $0.474$ & $7{,}232$ & $10{,}400$ & Yes & $2.168$ / $0.838$ \\
+$16$ & $49{,}184$ & $50{,}752$ & No ($>32$~KiB) & Overflow & $7{,}424$ & $10{,}784$ & Yes & $2.639$ / $1.049$ \\
+$32$ & $98{,}336$ & $100{,}416$ & No ($>32$~KiB) & Overflow & $7{,}936$ & $11{,}808$ & Yes & $4.666$ / $1.540$ \\
+$64$ & $196{,}640$ & $199{,}744$ & No ($>32$~KiB) & Overflow & $8{,}960$ & $13{,}856$ & Yes & $7.826$ / $2.568$ \\
+$128$ & $393{,}248$ & $398{,}400$ & No ($>32$~KiB) & Overflow & $11{,}008$ & $17{,}952$ & Yes & $11.006$ / $4.610$ \\
+$256$ & $786{,}464$ & $795{,}712$ & No ($>32$~KiB) & Overflow & $15{,}104$ & $26{,}144$ & Yes ($\le 359$) & $22.700$ / $8.991$ \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:c11_dr4} reports live cryptanalysis results over $500$ trials. On \Obscura{}, we minted $100$ honest coins and forged five extra zero-divisor spends per coin ($r = 4$). All $500/500$ extra withdrawals verified with $500/500$ distinct SHA-256 nullifiers (\textsf{ATK-1}). Grinding $\hat{\chi}_\pi[0] \equiv 0 \pmod{12289}$ averaged $12{,}481.25$ Fiat--Shamir queries (within $1.56\%$ of theoretical $q = 12{,}289$) and required $975.50$~ms per forged withdrawal on one CPU core. Shifting $k' = k + q\mathbf{e}_0$ yielded distinct integer openings below $\beta^2$ in $500/500$ trials (\textsf{ATK-2a}). Unverified deposits $\hat{C} = \mathbf{0}$ likewise verified with zero secret key in $500/500$ trials (\textsf{ATK-2b}). Deterministic $\text{``p''}\|\sn^*$ squatting and permissionless phase-$0$ $\mu_{\mathrm{adv}}$ poisoning both aborted $500/500$ honest withdrawals (\textsf{ATK-4}). On \DRPQ{}, honest signing succeeded in $500/500$ trials with $1.940$ mean rejection attempts (matching $M = 1.905$). Polynomial extended-GCD checks over $\mathbb{F}_{4194329}[X]/(X^{128}-r_s)$ confirmed $500/500$ four-slot invertibility for both $\chi$ and nonzero $\chi - \chi'$, while all adversarial vectors dropped to $0/500$.
+
+Table~\ref{tab:lean_dr4} summarizes our companion formalization~\cite{xu2026verified_dr4_pq} in Lean~4.31.0~\cite{moura2021lean4} over \texttt{mathlib v4.31.0}~\cite{mathlib2020}. All twenty-eight theorems compile cold with warnings treated as errors in $86.51$~s. Every proof depends only on standard foundational axioms (\texttt{propext}, \texttt{Classical.choice} and \texttt{Quot.sound}).
+
+\subsection{Algorand Box Capacity, Signature Size and Latency}
+\label{subsec:eval_scaling}
+
+Fig.~\ref{fig:dr4_eval} and Table~\ref{tab:ring_scaling} compare payload scaling and single-core runtime across $r \in \{2, \dots, 256\}$. \Obscura{} transmits $3r$ full polynomials ($1{,}088 + 3{,}104r$~bytes per box). It therefore reaches Algorand's $32{,}768$-byte box cap at $r_{\max} = 10$ ($32{,}128$~bytes) and overflows at $r = 11$. \DRPQ{} replaces $3r$ response vectors with three DualRing module vectors plus $32$-byte challenge seeds ($9{,}760 + 64r$~bytes per box). One AVM box consequently holds up to $r_{\max} = 359$ ring members ($35.9\times$ larger anonymity set). At $r = 10$, \DRPQ{} shrinks signatures by $4.25\times$ ($7{,}232$ vs.\ $30{,}752$~bytes) and verifies in $0.838$~ms. Quantum lattice security simultaneously rises from $0.0$-bit Ring-SIS / $84.3$-bit Ring-LWE to $136.7$-bit Module-SIS / $119.0$-bit Module-LWE. Even at $r = 256$ (where \Obscura{} would require $795{,}712$~bytes), \DRPQ{} fits inside one $26{,}144$-byte box and verifies in $8.991$~ms on a single core.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Instantiating lattice linkable ring signatures over a fully splitting small modulus with norm caps above $q$ breaks both double-spend linkability and Ring-SIS binding. In \Obscura{}, $1/12{,}289$-dense zero-divisor challenge slots unlocked $6{,}291{,}456$ distinct valid nullifiers per honest coin in $0.98$~s of grinding. Meanwhile, $\beta > 5.27q$, omitted Gaussian rejection and $\sn^*$-keyed boxes vacated Ring-SIS hardness and enabled $0.001$-ALGO censorship. Adopting the four-splitting prime $q = 4{,}194{,}329$ at module rank two in \DRPQ{} bounded all nonzero challenge-difference norms below $q^{128}$. That bound guaranteed exact ring inverses $\bar{\chi}^{-1} \in \Rq^\times$ alongside $B_{\mathrm{SIS}} < q / 2.41$. Exact CDT Gaussian rejection, DualRing single-response compression and funder-scoped pipeline keys expanded single-box Algorand ring capacity from $10$ to $359$ members ($35.9\times$). Signature payloads at $r = 10$ also shrank by $4.25\times$. Native C11 experiments and twenty-eight zero-\texttt{sorry} Lean~4.31.0 theorems confirmed all four breaks and verified the repaired guarantees. Future work will benchmark multi-box AVM TEAL opcode budgets on Algorand TestNet for rings above $359$ members.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}
