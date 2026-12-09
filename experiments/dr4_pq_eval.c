@@ -1,8 +1,15 @@
 /*
- * dr4_pq_eval.c — Reproducible C11 Cryptanalysis of Obscura-PQ (arXiv:2608.22645v1)
- *                 and Evaluation of Repaired DR4-PQ (4-Splitting Module DualRing)
+ * dr4_pq_eval.c — Local C11 Reimplementation Benchmark of Obscura-PQ (arXiv:2608.22645v1)
+ *                 and Evaluation of Candidate DR4-PQ (4-Splitting Module DualRing)
  *
- * Preliminary academic research artifact (December 2026).
+ * Preliminary academic research artifact (December 2026; revised after second review).
+ * Note on scope: Because the public Obscura-PQ repository snapshot does not include
+ * the Python prover or PyTeal contract source files, the baseline routines below are
+ * an independent local C11 reimplementation of the ring-signature equations in
+ * Section 4 of arXiv:2608.22645v1 (with the norm-bound-only prototype sampler
+ * disclosed in Section 8.3 of arXiv:2608.22645v1). No on-chain Algorand transactions
+ * are executed by this harness.
+ *
  * Provided strictly "AS IS" for academic verification and research only.
  */
 
@@ -166,7 +173,7 @@ static void sha256_once(const uint8_t *data, size_t len, uint8_t out[32]) {
 }
 
 /* =========================================================================
- * 3. Baseline Obscura-PQ (arXiv:2608.22645v1) Exact Engine
+ * 3. Local Reimplementation of Baseline Obscura-PQ (arXiv:2608.22645v1)
  *    R_q = Z_12289[X]/(X^512 + 1), w = 48, eta = 2, varsigma = 2500, beta^2 = 4.2e9
  * ========================================================================= */
 #define OBS_N 512
@@ -183,9 +190,10 @@ typedef struct {
 
 static int32_t obs_psi_pow[OBS_N];
 static int32_t obs_psi_inv_pow[OBS_N];
-static int32_t obs_zeta_br[OBS_N];
-static int32_t obs_zeta_inv_br[OBS_N];
-static int32_t obs_slot0_pow[OBS_N]; /* powers of psi^1 for slot 0 direct eval */
+static int32_t obs_stage_wlen[10];
+static int32_t obs_stage_wlen_inv[10];
+static int32_t obs_slot_pow[OBS_N][OBS_N]; /* direct O(48) evaluation table for each NTT slot */
+static int32_t obs_a_poly[4][OBS_N];
 static int32_t obs_a_hat[4][OBS_N];
 
 static int32_t mod_pow_i32(int64_t base, int64_t exp, int32_t mod) {
@@ -209,53 +217,7 @@ static uint16_t bitrev9(uint16_t x) {
     return r;
 }
 
-static void obs_init(void) {
-    /* 11 is a primitive root mod 12289; psi = 11^12 mod 12289 has order 1024 */
-    int32_t psi = mod_pow_i32(11, (OBS_Q - 1) / (2 * OBS_N), OBS_Q);
-    int32_t psi_inv = mod_pow_i32(psi, OBS_Q - 2, OBS_Q);
-    for (int i = 0; i < OBS_N; ++i) {
-        obs_psi_pow[i] = mod_pow_i32(psi, i, OBS_Q);
-        obs_psi_inv_pow[i] = mod_pow_i32(psi_inv, i, OBS_Q);
-    }
-    /* Gentleman-Sande / Cooley-Tukey standard negacyclic NTT tables */
-    int32_t omega = (psi * psi) % OBS_Q;
-    int32_t omega_inv = mod_pow_i32(omega, OBS_Q - 2, OBS_Q);
-    for (uint16_t i = 0; i < OBS_N; ++i) {
-        obs_zeta_br[i] = mod_pow_i32(omega, bitrev9(i), OBS_Q);
-        obs_zeta_inv_br[i] = mod_pow_i32(omega_inv, bitrev9(i), OBS_Q);
-    }
-    /* Slot 0 in bit-reversed CT order evaluates at root psi^(2*bitrev9(0)+1) = psi^1 */
-    for (int i = 0; i < OBS_N; ++i) {
-        obs_slot0_pow[i] = obs_psi_pow[i];
-    }
-
-    /* Nothing-up-my-sleeve public parameters OBSCURA-PQ/DOM_PP/v2 */
-    const char *dom = "OBSCURA-PQ/DOM_PP/v2";
-    for (int j = 0; j < 4; ++j) {
-        int idx = 0;
-        uint32_t ctr = 0;
-        while (idx < OBS_N) {
-            uint8_t buf[32];
-            sha256_ctx_t ctx;
-            sha256_init(&ctx);
-            sha256_update(&ctx, (const uint8_t *)dom, strlen(dom));
-            uint8_t jb[8] = {
-                0, 0, 0, (uint8_t)(j + 1),
-                (uint8_t)(ctr >> 24), (uint8_t)(ctr >> 16),
-                (uint8_t)(ctr >> 8), (uint8_t)(ctr)
-            };
-            sha256_update(&ctx, jb, 8);
-            sha256_final(&ctx, buf);
-            ctr++;
-            for (int b = 0; b < 32 && idx < OBS_N; b += 2) {
-                uint16_t v = ((uint16_t)buf[b] << 8) | buf[b + 1];
-                obs_a_hat[j][idx++] = (int32_t)(v % OBS_Q);
-            }
-        }
-    }
-}
-
-/* Forward 512-point negacyclic NTT mod 12289 (slot 0 = sum a[i] * psi^i mod q) */
+/* Forward 512-point negacyclic NTT mod 12289 */
 static void obs_ntt(const int32_t in[OBS_N], int32_t out[OBS_N]) {
     int32_t a[OBS_N];
     for (int i = 0; i < OBS_N; ++i) {
@@ -263,14 +225,13 @@ static void obs_ntt(const int32_t in[OBS_N], int32_t out[OBS_N]) {
         if (v < 0) v += OBS_Q;
         a[i] = (int32_t)((v * obs_psi_pow[i]) % OBS_Q);
     }
-    /* Bit-reverse copy */
     for (uint16_t i = 0; i < OBS_N; ++i) {
         out[bitrev9(i)] = a[i];
     }
-    for (int len = 2; len <= OBS_N; len <<= 1) {
+    int stage = 1;
+    for (int len = 2; len <= OBS_N; len <<= 1, ++stage) {
         int half = len >> 1;
-        int step = OBS_N / len;
-        int32_t wlen = mod_pow_i32(obs_psi_pow[2], step, OBS_Q);
+        int32_t wlen = obs_stage_wlen[stage];
         for (int start = 0; start < OBS_N; start += len) {
             int64_t w = 1;
             for (int j = 0; j < half; ++j) {
@@ -293,11 +254,10 @@ static void obs_intt(const int32_t in[OBS_N], int32_t out[OBS_N]) {
     for (uint16_t i = 0; i < OBS_N; ++i) {
         a[bitrev9(i)] = in[i];
     }
-    int32_t omega_inv = mod_pow_i32(obs_psi_inv_pow[2], 1, OBS_Q);
-    for (int len = 2; len <= OBS_N; len <<= 1) {
+    int stage = 1;
+    for (int len = 2; len <= OBS_N; len <<= 1, ++stage) {
         int half = len >> 1;
-        int step = OBS_N / len;
-        int32_t wlen = mod_pow_i32(omega_inv, step, OBS_Q);
+        int32_t wlen = obs_stage_wlen_inv[stage];
         for (int start = 0; start < OBS_N; start += len) {
             int64_t w = 1;
             for (int j = 0; j < half; ++j) {
@@ -320,8 +280,63 @@ static void obs_intt(const int32_t in[OBS_N], int32_t out[OBS_N]) {
     }
 }
 
-/* Deterministic H2C: {0,1}^256 -> sparse ternary of weight 48 */
-static void h2c_expand(const uint8_t seed[32], sparse_chal_t *ch) {
+static void obs_init(void) {
+    /* 11 is a primitive root mod 12289; psi = 11^12 mod 12289 has order 1024 */
+    int32_t psi = mod_pow_i32(11, (OBS_Q - 1) / (2 * OBS_N), OBS_Q);
+    int32_t psi_inv = mod_pow_i32(psi, OBS_Q - 2, OBS_Q);
+    for (int i = 0; i < OBS_N; ++i) {
+        obs_psi_pow[i] = mod_pow_i32(psi, i, OBS_Q);
+        obs_psi_inv_pow[i] = mod_pow_i32(psi_inv, i, OBS_Q);
+    }
+    int32_t omega = (psi * psi) % OBS_Q;
+    int32_t omega_inv = mod_pow_i32(omega, OBS_Q - 2, OBS_Q);
+    int stage = 1;
+    for (int len = 2; len <= OBS_N; len <<= 1, ++stage) {
+        int step = OBS_N / len;
+        obs_stage_wlen[stage] = mod_pow_i32(omega, step, OBS_Q);
+        obs_stage_wlen_inv[stage] = mod_pow_i32(omega_inv, step, OBS_Q);
+    }
+    /* Output slot s of Cooley-Tukey DIT evaluates f(psi^(2*s + 1)) mod q */
+    for (int s = 0; s < OBS_N; ++s) {
+        int32_t root = mod_pow_i32(psi, 2 * s + 1, OBS_Q);
+        int64_t cur = 1;
+        for (int i = 0; i < OBS_N; ++i) {
+            obs_slot_pow[s][i] = (int32_t)cur;
+            cur = (cur * root) % OBS_Q;
+        }
+    }
+
+    /* Nothing-up-my-sleeve public parameters: a_j = H_ring("OBSCURA-PQ/DOM_PP/v2" || j),
+     * followed by forward transform obs_a_hat[j] = NTT(a_j) per Section 4.1 & 4.3. */
+    const char *dom = "OBSCURA-PQ/DOM_PP/v2";
+    for (int j = 0; j < 4; ++j) {
+        int idx = 0;
+        uint32_t ctr = 0;
+        while (idx < OBS_N) {
+            uint8_t buf[32];
+            sha256_ctx_t ctx;
+            sha256_init(&ctx);
+            sha256_update(&ctx, (const uint8_t *)dom, strlen(dom));
+            uint8_t jb[8] = {
+                0, 0, 0, (uint8_t)(j + 1),
+                (uint8_t)(ctr >> 24), (uint8_t)(ctr >> 16),
+                (uint8_t)(ctr >> 8), (uint8_t)(ctr)
+            };
+            sha256_update(&ctx, jb, 8);
+            sha256_final(&ctx, buf);
+            ctr++;
+            for (int b = 0; b < 32 && idx < OBS_N; b += 2) {
+                uint16_t v = ((uint16_t)buf[b] << 8) | buf[b + 1];
+                obs_a_poly[j][idx++] = (int32_t)(v % OBS_Q);
+            }
+        }
+        obs_ntt(obs_a_poly[j], obs_a_hat[j]);
+    }
+}
+
+/* Deterministic H2C: {0,1}^256 -> sparse ternary of weight 48.
+ * Returns exact count of SHA-256 counter-mode blocks evaluated. */
+static uint32_t h2c_expand(const uint8_t seed[32], sparse_chal_t *ch) {
     uint8_t used[OBS_N];
     memset(used, 0, sizeof(used));
     memset(ch->poly, 0, sizeof(ch->poly));
@@ -353,17 +368,29 @@ static void h2c_expand(const uint8_t seed[32], sparse_chal_t *ch) {
             count++;
         }
     }
+    return ctr;
 }
 
-/* Fast O(48) evaluation of NTT slot 0 of sparse ternary challenge */
-static inline int32_t obs_chal_slot0(const sparse_chal_t *ch) {
+/* Fast O(48) evaluation of arbitrary NTT slot j_star of a sparse ternary challenge */
+static inline int32_t obs_chal_slot(const sparse_chal_t *ch, int j_star) {
     int32_t acc = 0;
+    const int32_t *row = obs_slot_pow[j_star];
     for (int i = 0; i < OBS_W; ++i) {
-        acc += (int32_t)ch->sgn[i] * obs_slot0_pow[ch->pos[i]];
+        acc += (int32_t)ch->sgn[i] * row[ch->pos[i]];
     }
     acc %= OBS_Q;
     if (acc < 0) acc += OBS_Q;
     return acc;
+}
+
+/* Check whether an integer polynomial f is a unit across all 512 NTT slots mod 12289 */
+static int obs_poly_is_invertible(const int32_t f[OBS_N]) {
+    int32_t fh[OBS_N];
+    obs_ntt(f, fh);
+    for (int j = 0; j < OBS_N; ++j) {
+        if (fh[j] == 0) return 0;
+    }
+    return 1;
 }
 
 /* Negacyclic product of sparse ternary challenge and short integer polynomial */
@@ -391,7 +418,7 @@ static void sample_cbd2(int32_t out[OBS_N]) {
     }
 }
 
-/* Deterministic H_short(k) -> CBD_2 */
+/* Local SHA-256 counter-mode instantiation of H_short(k) -> CBD_2 */
 static void obs_h_short(const int32_t k[OBS_N], int32_t e[OBS_N]) {
     uint8_t kbytes[OBS_N];
     for (int i = 0; i < OBS_N; ++i) kbytes[i] = (uint8_t)(k[i] + 4);
@@ -420,7 +447,7 @@ static void obs_h_short(const int32_t k[OBS_N], int32_t e[OBS_N]) {
     }
 }
 
-/* Rounded Gaussian D_varsigma (Box-Muller) as implemented in Obscura-PQ */
+/* Rounded Gaussian D_varsigma (Box-Muller), matching prototype disclosure in Section 8.3 */
 static void sample_rounded_gaussian(int32_t out[OBS_N], double sigma) {
     for (int i = 0; i < OBS_N; i += 2) {
         double u1 = rng_uniform01();
@@ -475,6 +502,7 @@ static void obs_keygen(obs_coin_t *coin) {
     }
 }
 
+/* Nullifier digest sn* = SHA-256(pack(NTT(sn))) per Section 4.2 */
 static void obs_nullifier(const int32_t sn_hat[OBS_N], uint8_t out[32]) {
     uint8_t packed[OBS_N * 2];
     for (int j = 0; j < OBS_N; ++j) {
@@ -485,6 +513,7 @@ static void obs_nullifier(const int32_t sn_hat[OBS_N], uint8_t out[32]) {
     sha256_once(packed, sizeof(packed), out);
 }
 
+/* Chain update H(mu || pack(sn_hat) || pack(tpk_hat) || pack(tsn_hat) || be16(next_idx)) per Section 4.4 */
 static void obs_chain_hash(
     const uint8_t mu[80],
     const int32_t sn_hat[OBS_N],
@@ -517,7 +546,7 @@ static void obs_chain_hash(
     sha256_final(&ctx, out);
 }
 
-/* Exact Obscura-PQ Sign (Section 4.4 / Section 7.3 norm-bound-only sampler) */
+/* Prototype Obscura-PQ Sign (Section 4.4 equations with Section 8.3 norm-bound-only sampler) */
 static void obs_sign(
     const obs_coin_t *coin,
     const int32_t ring_c_hat[][OBS_N],
@@ -553,7 +582,7 @@ static void obs_sign(
             sample_rounded_gaussian(sig->zs[i], 2500.0);
             sample_rounded_gaussian(sig->ze[i], 2500.0);
             sparse_chal_t ch;
-            h2c_expand(c_chain[i], &ch);
+            (void)h2c_expand(c_chain[i], &ch);
             int32_t zkh[OBS_N], zsh[OBS_N], zeh[OBS_N], chh[OBS_N];
             obs_ntt(sig->zk[i], zkh);
             obs_ntt(sig->zs[i], zsh);
@@ -577,7 +606,7 @@ static void obs_sign(
         }
 
         sparse_chal_t ch_pi;
-        h2c_expand(c_chain[pi], &ch_pi);
+        (void)h2c_expand(c_chain[pi], &ch_pi);
         int32_t ck[OBS_N], cs[OBS_N], ce[OBS_N];
         sparse_mul_poly(&ch_pi, coin->k, ck);
         sparse_mul_poly(&ch_pi, coin->s, cs);
@@ -596,7 +625,7 @@ static void obs_sign(
     }
 }
 
-/* Exact Obscura-PQ Verify (Section 4.5) */
+/* Obscura-PQ Verify (Section 4.5) */
 static int obs_verify(
     const int32_t ring_c_hat[][OBS_N],
     int r,
@@ -614,7 +643,7 @@ static int obs_verify(
             return 0;
         }
         sparse_chal_t ch;
-        h2c_expand(c_cur, &ch);
+        (void)h2c_expand(c_cur, &ch);
         int32_t zkh[OBS_N], zsh[OBS_N], zeh[OBS_N], chh[OBS_N];
         obs_ntt(sig->zk[i], zkh);
         obs_ntt(sig->zs[i], zsh);
@@ -639,24 +668,31 @@ static int obs_verify(
 }
 
 /*
- * ATK-1: Zero-divisor single-slot NTT double-spend grinder on ONE honest coin!
- * Fixes forged sn_hat'[0] = (sn_hat[0] + delta) mod 12289 (6,291,456 distinct nullifiers across 512 slots),
- * pre-samples decoy responses once outside the loop, and grinds (yk, ys, ye) until chi_pi_hat[0] == 0.
+ * ATK-1: Single-slot NTT serial-number perturbation grinder on one honest coin.
+ * Perturbs target slot j_star in {0, ..., 511} by delta in {1, ..., 12288}:
+ *   sn_hat'[j_star] = (sn_hat[j_star] + delta) mod 12289.
+ * Pre-samples norm-valid decoy responses once for this signature, then searches
+ * mask candidates (amortizing mask NTTs across 64 local offsets yk[0] = base + tw,
+ * |tw| <= 32 << varsigma = 2500) until chi_pi_hat[j_star] == 0 and all raw norms
+ * pass <= beta^2. Tracks exact candidate trials, chain-hash calls, and total SHA-256 calls.
  */
-static uint64_t obs_atk1_forge_double_spend(
+static void obs_atk1_grind_slot(
     const obs_coin_t *coin,
     const int32_t ring_c_hat[][OBS_N],
     int r,
     int pi,
     const uint8_t mu[80],
-    int32_t delta_slot0,
-    int32_t forged_sn_hat_out[OBS_N],
-    obs_sig_t *sig
+    int j_star,
+    int32_t delta_slot,
+    int32_t perturbed_sn_hat_out[OBS_N],
+    obs_sig_t *sig,
+    uint64_t *out_trials,
+    uint64_t *out_chain_hashes,
+    uint64_t *out_sha256_calls
 ) {
-    memcpy(forged_sn_hat_out, coin->sn_hat, sizeof(int32_t) * OBS_N);
-    forged_sn_hat_out[0] = (coin->sn_hat[0] + delta_slot0) % OBS_Q;
+    memcpy(perturbed_sn_hat_out, coin->sn_hat, sizeof(int32_t) * OBS_N);
+    perturbed_sn_hat_out[j_star] = (coin->sn_hat[j_star] + delta_slot) % OBS_Q;
 
-    /* Precompute fixed valid decoy responses & their NTTs once! */
     int32_t dec_zkh[OBS_MAX_RING][OBS_N];
     int32_t dec_zsh[OBS_MAX_RING][OBS_N];
     int32_t dec_zeh[OBS_MAX_RING][OBS_N];
@@ -685,12 +721,13 @@ static uint64_t obs_atk1_forge_double_spend(
         }
     }
 
-    /* Start from one Gaussian mask base and cheaply tweak coefficient 0 mod q in O(1) NTT update! */
     int32_t yk[OBS_N], ys[OBS_N], ye[OBS_N];
     int32_t ykh[OBS_N], ysh[OBS_N], yeh[OBS_N];
     int32_t tpk[OBS_N], tsn[OBS_N];
     uint8_t c_chain[OBS_MAX_RING][32];
-    uint64_t queries = 0;
+    uint64_t trials = 0;
+    uint64_t chain_hashes = 0;
+    uint64_t sha_calls = 0;
 
     for (;;) {
         sample_rounded_gaussian(yk, 2500.0);
@@ -700,7 +737,6 @@ static uint64_t obs_atk1_forge_double_spend(
         obs_ntt(ys, ysh);
         obs_ntt(ye, yeh);
 
-        /* Tweak yk[0] across 64 nearby integers: psi^0 = 1 adds +1 to every NTT slot in O(N)! */
         int32_t base_yk0 = yk[0];
         int32_t base_ykh[OBS_N];
         memcpy(base_ykh, ykh, sizeof(base_ykh));
@@ -718,13 +754,15 @@ static uint64_t obs_atk1_forge_double_spend(
                 tsn[j] = (int32_t)(((int64_t)obs_a_hat[2][j] * ykj + yeh[j]) % OBS_Q);
             }
             int next = (pi + 1) % r;
-            obs_chain_hash(mu, forged_sn_hat_out, tpk, tsn, next, c_chain[next]);
-            queries++;
+            obs_chain_hash(mu, perturbed_sn_hat_out, tpk, tsn, next, c_chain[next]);
+            trials++;
+            chain_hashes++;
+            sha_calls++;
 
             for (int step = 1; step < r; ++step) {
                 int i = (pi + step) % r;
                 sparse_chal_t ch;
-                h2c_expand(c_chain[i], &ch);
+                sha_calls += h2c_expand(c_chain[i], &ch);
                 int32_t chh[OBS_N];
                 obs_ntt(ch.poly, chh);
                 for (int j = 0; j < OBS_N; ++j) {
@@ -732,18 +770,19 @@ static uint64_t obs_atk1_forge_double_spend(
                     pkv %= OBS_Q; if (pkv < 0) pkv += OBS_Q;
                     tpk[j] = (int32_t)pkv;
 
-                    int64_t snv = dec_base_sn[i][j] - (int64_t)chh[j] * forged_sn_hat_out[j];
+                    int64_t snv = dec_base_sn[i][j] - (int64_t)chh[j] * perturbed_sn_hat_out[j];
                     snv %= OBS_Q; if (snv < 0) snv += OBS_Q;
                     tsn[j] = (int32_t)snv;
                 }
                 int nxt = (i + 1) % r;
-                obs_chain_hash(mu, forged_sn_hat_out, tpk, tsn, nxt, c_chain[nxt]);
+                obs_chain_hash(mu, perturbed_sn_hat_out, tpk, tsn, nxt, c_chain[nxt]);
+                chain_hashes++;
+                sha_calls++;
             }
 
             sparse_chal_t ch_pi;
-            h2c_expand(c_chain[pi], &ch_pi);
-            /* O(48) zero-divisor slot check! */
-            if (obs_chal_slot0(&ch_pi) == 0) {
+            sha_calls += h2c_expand(c_chain[pi], &ch_pi);
+            if (obs_chal_slot(&ch_pi, j_star) == 0) {
                 int32_t ck[OBS_N], cs[OBS_N], ce[OBS_N];
                 sparse_mul_poly(&ch_pi, coin->k, ck);
                 sparse_mul_poly(&ch_pi, coin->s, cs);
@@ -757,7 +796,10 @@ static uint64_t obs_atk1_forge_double_spend(
                     poly_norm_sq(sig->zs[pi]) <= OBS_BETA_SQ &&
                     poly_norm_sq(sig->ze[pi]) <= OBS_BETA_SQ) {
                     memcpy(sig->c0, c_chain[0], 32);
-                    return queries;
+                    *out_trials = trials;
+                    *out_chain_hashes = chain_hashes;
+                    *out_sha256_calls = sha_calls;
+                    return;
                 }
             }
         }
@@ -765,11 +807,14 @@ static uint64_t obs_atk1_forge_double_spend(
 }
 
 /* =========================================================================
- * 4. Repaired DR4-PQ Engine: 4-Splitting Module-Lattice DualRing
+ * 4. Candidate DR4-PQ Engine: 4-Splitting Module-Lattice DualRing
  *    R_q = Z_4194329[X]/(X^512 + 1), gcd(q-1, 1024) = 8 (4 irreducible deg-128 slots),
  *    Module rank k_mod = 2 (6 secret polynomials: k[2], s[2], e[2] independent in [-2, 2]),
- *    62-bit CDT discrete Gaussian sigma_y = 14,000, full Lyubashevsky rejection M = 1.905,
- *    beta_tot = 869,074, B_SIS = 1,740,148 < q = 4,194,329.
+ *    62-bit CDT discrete Gaussian sigma_y = 14,000, Lyubashevsky rejection M = 1.905,
+ *    beta_tot = 869,074, B_SIS < q = 4,194,329.
+ *    Lossless 23-bit packing of sn in Z_q^1024 (2,944 B) + 32 B funder header +
+ *    6,912 B 18-bit packed responses + 64r B seeds/digests = 9,888 + 64r B single box
+ *    (fits up to r_max = 357 inside Algorand's 32,768-byte single-box ceiling).
  * ========================================================================= */
 #define DR4_N 512
 #define DR4_Q 4194329
@@ -781,17 +826,13 @@ static uint64_t obs_atk1_forge_double_spend(
 #define DR4_BETA_TOT_SQ ((int64_t)869074LL * 869074LL)
 #define DR4_MAX_RING 256
 
-/* 62-bit CDT table for discrete Gaussian D_{Z, 14000} up to tail 8 * sigma = 112000 */
 #define DR4_CDT_MAX 112000
 static uint64_t dr4_cdt[DR4_CDT_MAX + 1];
 static uint64_t dr4_p0_half;
 
-/* 4-splitting roots: zeta8 has order 8 mod 4194329 (zeta8^4 = -1 mod q).
- * X^512 + 1 = (X^128 - r0)(X^128 - r1)(X^128 - r2)(X^128 - r3) where r_s = zeta8^(2s+1). */
 static int64_t dr4_roots[4];
 static int64_t dr4_zeta8;
 static int64_t dr4_inv4;
-/* Public 2x2 matrices A1, A2, A3, A4 stored directly in 4-slot representation! */
 static int32_t dr4_A_slots[4][2][2][DR4_SLOTS][DR4_SLOT_DEG];
 
 static int64_t dr4_mod_pow(int64_t base, int64_t exp) {
@@ -806,9 +847,8 @@ static int64_t dr4_mod_pow(int64_t base, int64_t exp) {
     return r;
 }
 
-/* Decompose f(X) in R_q into 4 slots f_s(X) = f(X) mod (X^128 - r_s) (2-layer radix-2 NTT!) */
+/* Decompose f(X) in R_q into 4 slots f_s(X) = f(X) mod (X^128 - r_s) */
 static void dr4_to_slots(const int32_t f[DR4_N], int32_t slots[DR4_SLOTS][DR4_SLOT_DEG]) {
-    /* Write f(X) = f0(X) + X^128 f1(X) + X^256 f2(X) + X^384 f3(X); evaluate at Y = X^128 = r_s */
     for (int s = 0; s < 4; ++s) {
         int64_t r1 = dr4_roots[s];
         int64_t r2 = (r1 * r1) % DR4_Q;
@@ -833,7 +873,6 @@ static void dr4_slot_mul_add(
 ) {
     int64_t tmp[256];
     memset(tmp, 0, sizeof(tmp));
-    /* Max sum per coeff: 128 * (4.2e6)^2 = 2.26e15 << 9.22e18 (INT64_MAX), zero overflow! */
     for (int i = 0; i < 128; ++i) {
         int64_t ai = a[i];
         for (int j = 0; j < 128; ++j) {
@@ -849,8 +888,6 @@ static void dr4_slot_mul_add(
     }
 }
 
-/* Fast sparse-ternary action in 4-slot domain: O(128 * 48) per 4-slot element?
- * Even faster: reconstruct/keep C_i in coefficient domain (1024 int32s) so chi_i * C_i is O(512 * 48) additions! */
 static void dr4_sparse_mul_mod_add(
     const sparse_chal_t *ch,
     const int32_t c_poly[DR4_N],
@@ -872,8 +909,6 @@ static void dr4_from_slots(const int32_t slots[DR4_SLOTS][DR4_SLOT_DEG], int32_t
     for (int k = 0; k < 4; ++k) {
         int64_t inv_rk[4];
         for (int s = 0; s < 4; ++s) {
-            inv_rk[s] = dr4_mod_pow(dr4_roots[s], (4 - (k % 4)) * 2); /* wait: exact inverse Vandermonde! */
-            /* r_s^(-k) mod q: */
             inv_rk[s] = dr4_mod_pow(dr4_mod_pow(dr4_roots[s], DR4_Q - 2), k);
         }
         for (int i = 0; i < 128; ++i) {
@@ -886,8 +921,7 @@ static void dr4_from_slots(const int32_t slots[DR4_SLOTS][DR4_SLOT_DEG], int32_t
     }
 }
 
-/* Exact polynomial GCD over F_{4194329}[X] between A(X) = X^128 - r_s and B(X) = slot(X)
- * Returns 1 iff gcd(X^128 - r_s, B(X)) == 1 (i.e., B is invertible in F_q[X]/(X^128 - r_s)!) */
+/* Exact polynomial GCD over F_{4194329}[X] between A(X) = X^128 - r_s and B(X) = slot(X) */
 static int dr4_slot_is_invertible(const int32_t slot[DR4_SLOT_DEG], int64_t r_s) {
     int32_t a[129], b[129];
     memset(a, 0, sizeof(a));
@@ -918,7 +952,6 @@ static int dr4_slot_is_invertible(const int32_t slot[DR4_SLOT_DEG], int64_t r_s)
             da--;
         }
         while (da >= 0 && a[da] == 0) da--;
-        /* swap (a, da) and (b, db) */
         int32_t tmp[129];
         memcpy(tmp, a, sizeof(a));
         memcpy(a, b, sizeof(a));
@@ -929,17 +962,15 @@ static int dr4_slot_is_invertible(const int32_t slot[DR4_SLOT_DEG], int64_t r_s)
 }
 
 static void dr4_init(void) {
-    /* Find primitive root mod 4194329 (q - 1 = 4194328 = 8 * 524291; 524291 is prime!) */
     int64_t g = 2;
     while (dr4_mod_pow(g, (DR4_Q - 1) / 2) == 1 || dr4_mod_pow(g, 8) == 1) g++;
-    dr4_zeta8 = dr4_mod_pow(g, (DR4_Q - 1) / 8); /* order 8 -> zeta8^4 = -1 mod q */
+    dr4_zeta8 = dr4_mod_pow(g, (DR4_Q - 1) / 8);
     dr4_roots[0] = dr4_zeta8;
     dr4_roots[1] = dr4_mod_pow(dr4_zeta8, 3);
     dr4_roots[2] = dr4_mod_pow(dr4_zeta8, 5);
     dr4_roots[3] = dr4_mod_pow(dr4_zeta8, 7);
     dr4_inv4 = dr4_mod_pow(4, DR4_Q - 2);
 
-    /* Build 62-bit exact CDT for D_{Z, 14000} */
     long double sum_w = 1.0L;
     for (int k = 1; k <= DR4_CDT_MAX; ++k) {
         long double e = -((long double)k * (long double)k) / (2.0L * 14000.0L * 14000.0L);
@@ -958,7 +989,6 @@ static void dr4_init(void) {
     }
     dr4_cdt[DR4_CDT_MAX] = (1ULL << 61);
 
-    /* Nothing-up-my-sleeve public 2x2 matrices A_1..A_4 */
     const char *dom = "DR4-PQ/DOM_PP/v1";
     for (int m = 0; m < 4; ++m) {
         for (int row = 0; row < 2; ++row) {
@@ -981,7 +1011,7 @@ static void dr4_init(void) {
                     ctr++;
                     for (int b = 0; b + 3 <= 32 && idx < DR4_N; b += 3) {
                         uint32_t raw = ((uint32_t)blk[b] << 16) | ((uint32_t)blk[b + 1] << 8) | blk[b + 2];
-                        raw &= 0x7FFFFFU; /* 23-bit rejection < 2 * DR4_Q */
+                        raw &= 0x7FFFFFU;
                         if (raw < (uint32_t)DR4_Q) {
                             poly[idx++] = (int32_t)raw;
                         }
@@ -1009,7 +1039,7 @@ static int32_t dr4_sample_dgauss(void) {
 typedef struct {
     int32_t k[2][DR4_N];
     int32_t s[2][DR4_N];
-    int32_t e[2][DR4_N]; /* Independent short secret error -> standard-model Module-LWE! */
+    int32_t e[2][DR4_N];
     int32_t C[2][DR4_N];
     int32_t sn[2][DR4_N];
 } dr4_coin_t;
@@ -1021,7 +1051,6 @@ typedef struct {
     int32_t ze[2][DR4_N];
 } dr4_sig_t;
 
-/* Compute M * v in R_q^2 via 4-splitting slots */
 static void dr4_mat2_vec_mul(
     int mat_idx,
     const int32_t v[2][DR4_N],
@@ -1083,10 +1112,11 @@ static void dr4_ring_hash(
     const int32_t tsn[2][DR4_N],
     uint8_t c_sum_out[32]
 ) {
+    const char *dom = "DR4_FS";
     sha256_ctx_t ctx;
     sha256_init(&ctx);
+    sha256_update(&ctx, (const uint8_t *)dom, 6);
     sha256_update(&ctx, mu, 80);
-    /* Hash ring commitment digest */
     uint8_t rdig[32];
     sha256_ctx_t rctx;
     sha256_init(&rctx);
@@ -1101,7 +1131,7 @@ static void dr4_ring_hash(
     sha256_final(&ctx, c_sum_out);
 }
 
-/* DR4-PQ Sign: DualRing single-response sum-of-challenges with exact CDT + Lyubashevsky rejection */
+/* DR4-PQ Sign: DualRing single-response sum-of-challenges with CDT + Lyubashevsky rejection */
 static int dr4_sign(
     const dr4_coin_t *coin,
     const int32_t ring_C[][2][DR4_N],
@@ -1123,7 +1153,6 @@ static int dr4_sign(
             }
         }
 
-        /* Compute A1 yk + A2 ys + A4 ye and A3 yk + ye */
         int32_t a1y[2][DR4_SLOTS][DR4_SLOT_DEG], a2y[2][DR4_SLOTS][DR4_SLOT_DEG];
         int32_t a4y[2][DR4_SLOTS][DR4_SLOT_DEG], a3y[2][DR4_SLOTS][DR4_SLOT_DEG];
         int32_t yesl[2][DR4_SLOTS][DR4_SLOT_DEG];
@@ -1148,7 +1177,6 @@ static int dr4_sign(
             dr4_from_slots(base_sn_sl[row], base_sn[row]);
         }
 
-        /* Sample r - 1 random 256-bit decoy challenge seeds and accumulate sparse shifts */
         int64_t sum_chi_C[2][DR4_N];
         int64_t sum_chi_sn[2][DR4_N];
         memset(sum_chi_C, 0, sizeof(sum_chi_C));
@@ -1164,7 +1192,7 @@ static int dr4_sign(
             }
             for (int b = 0; b < 32; ++b) xor_seeds[b] ^= sig->c_seeds[i][b];
             sparse_chal_t chi;
-            h2c_expand(sig->c_seeds[i], &chi);
+            (void)h2c_expand(sig->c_seeds[i], &chi);
             dr4_sparse_mul_mod_add(&chi, ring_C[i][0], sum_chi_C[0]);
             dr4_sparse_mul_mod_add(&chi, ring_C[i][1], sum_chi_C[1]);
             dr4_sparse_mul_mod_add(&chi, coin->sn[0], sum_chi_sn[0]);
@@ -1191,7 +1219,7 @@ static int dr4_sign(
         }
 
         sparse_chal_t chi_pi;
-        h2c_expand(sig->c_seeds[pi], &chi_pi);
+        (void)h2c_expand(sig->c_seeds[pi], &chi_pi);
         int32_t vk[2][DR4_N], vs[2][DR4_N], ve[2][DR4_N];
         for (int row = 0; row < 2; ++row) {
             sparse_mul_poly(&chi_pi, coin->k[row], vk[row]);
@@ -1225,7 +1253,6 @@ static int dr4_sign(
         if (!coeff_ok || (double)v_sq > DR4_VMAX * DR4_VMAX || z_sq > DR4_BETA_TOT_SQ) {
             continue;
         }
-        /* Exact Lyubashevsky joint Gaussian rejection acceptance ratio */
         double ratio = exp((-(2.0 * (double)dot_zv) + (double)v_sq) / (2.0 * DR4_SIGMA * DR4_SIGMA)) / DR4_M_REJ;
         if (ratio > 1.0) ratio = 1.0;
         if (rng_uniform01() <= ratio) {
@@ -1234,7 +1261,7 @@ static int dr4_sign(
     }
 }
 
-/* DR4-PQ Verify: constant 6 response NTTs + streamable per-member sparse accumulation */
+/* DR4-PQ Verify: constant 6 response transforms + streamable per-member sparse accumulation */
 static int dr4_verify(
     const int32_t ring_C[][2][DR4_N],
     int r,
@@ -1257,7 +1284,6 @@ static int dr4_verify(
     }
     if (z_sq > DR4_BETA_TOT_SQ) return 0;
 
-    /* Constant 6 polynomial transforms (independent of ring size r!) */
     int32_t a1z[2][DR4_SLOTS][DR4_SLOT_DEG], a2z[2][DR4_SLOTS][DR4_SLOT_DEG];
     int32_t a4z[2][DR4_SLOTS][DR4_SLOT_DEG], a3z[2][DR4_SLOTS][DR4_SLOT_DEG];
     int32_t zesl[2][DR4_SLOTS][DR4_SLOT_DEG];
@@ -1281,12 +1307,9 @@ static int dr4_verify(
         dr4_from_slots(az_sn_sl[row], az_sn[row]);
     }
 
-    /* Streamable O(r) sparse challenge accumulation */
     int64_t sum_chi_C[2][DR4_N];
-    int64_t sum_chi_sn[2][DR4_N];
     int32_t sum_chi_poly[DR4_N];
     memset(sum_chi_C, 0, sizeof(sum_chi_C));
-    memset(sum_chi_sn, 0, sizeof(sum_chi_sn));
     memset(sum_chi_poly, 0, sizeof(sum_chi_poly));
     uint8_t xor_all[32];
     memset(xor_all, 0, 32);
@@ -1294,14 +1317,13 @@ static int dr4_verify(
     for (int i = 0; i < r; ++i) {
         for (int b = 0; b < 32; ++b) xor_all[b] ^= sig->c_seeds[i][b];
         sparse_chal_t chi;
-        h2c_expand(sig->c_seeds[i], &chi);
+        (void)h2c_expand(sig->c_seeds[i], &chi);
         dr4_sparse_mul_mod_add(&chi, ring_C[i][0], sum_chi_C[0]);
         dr4_sparse_mul_mod_add(&chi, ring_C[i][1], sum_chi_C[1]);
         for (int m = 0; m < OBS_W; ++m) {
             sum_chi_poly[chi.pos[m]] += chi.sgn[m];
         }
     }
-    /* Single polynomial mul (sum_chi) * sn! */
     int32_t sum_chi_sl[DR4_SLOTS][DR4_SLOT_DEG];
     dr4_to_slots(sum_chi_poly, sum_chi_sl);
     int32_t sn_sl[2][DR4_SLOTS][DR4_SLOT_DEG], prod_sn_sl[2][DR4_SLOTS][DR4_SLOT_DEG];
@@ -1333,15 +1355,15 @@ static int dr4_verify(
 }
 
 /* =========================================================================
- * 5. Main Cryptanalysis & Benchmark Suite
+ * 5. Main Evaluation & Benchmark Suite
  * ========================================================================= */
 int main(int argc, char **argv) {
     const char *out_json = (argc > 1) ? argv[1] : "benchmark_results.json";
-    printf("[1/5] Initializing Obscura-PQ (q=12289, n=512) and DR4-PQ (q=4194329, 4-splitting, k_mod=2)...\n");
+    printf("[1/4] Initializing local Obscura-PQ (q=12289, n=512) and DR4-PQ (q=4194329, 4-splitting, k_mod=2)...\n");
     obs_init();
     dr4_init();
 
-    /* Sanity check NTT roundtrip */
+    /* Sanity check NTT roundtrip and all 512 direct slot-evaluation tables */
     {
         int32_t tst[OBS_N], th[OBS_N], tr[OBS_N];
         for (int i = 0; i < OBS_N; ++i) tst[i] = (i * 37 + 19) % OBS_Q;
@@ -1349,7 +1371,19 @@ int main(int argc, char **argv) {
         obs_intt(th, tr);
         for (int i = 0; i < OBS_N; ++i) {
             if (tst[i] != tr[i]) {
-                fprintf(stderr, "FATAL: Obscura NTT roundtrip mismatch at %d\n", i);
+                fprintf(stderr, "ERROR: Obscura NTT roundtrip mismatch at %d\n", i);
+                return 1;
+            }
+        }
+        uint8_t tseed[32];
+        memset(tseed, 0xA5, 32);
+        sparse_chal_t tch;
+        (void)h2c_expand(tseed, &tch);
+        int32_t tch_hat[OBS_N];
+        obs_ntt(tch.poly, tch_hat);
+        for (int s = 0; s < OBS_N; ++s) {
+            if (obs_chal_slot(&tch, s) != tch_hat[s]) {
+                fprintf(stderr, "ERROR: Direct slot evaluator mismatch at slot %d\n", s);
                 return 1;
             }
         }
@@ -1359,21 +1393,23 @@ int main(int argc, char **argv) {
         dr4_from_slots(dsl, dtr);
         for (int i = 0; i < DR4_N; ++i) {
             if (dtst[i] != dtr[i]) {
-                fprintf(stderr, "FATAL: DR4 4-slot roundtrip mismatch at %d\n", i);
+                fprintf(stderr, "ERROR: DR4 4-slot roundtrip mismatch at %d\n", i);
                 return 1;
             }
         }
     }
 
     const int ATK1_COINS = 100;
-    const int ATK1_SPENDS_PER_COIN = 5; /* 100 * 5 = 500 forged double-spends! */
+    const int ATK1_SPENDS_PER_COIN = 5;
     const int TRIALS = 500;
 
-    printf("[2/5] Executing ATK-1 (500 forged zero-divisor double-spends across 100 honest coins, r=4)...\n");
+    printf("[2/4] Evaluating ATK-1 zero-divisor serial-number grinding across 500 distinct NTT slots (100 coins x 5, r=4)...\n");
     int atk1_honest_ok = 0;
-    int atk1_double_spend_verified = 0;
+    int atk1_extra_spends_verified = 0;
     int atk1_distinct_nullifiers = 0;
-    uint64_t atk1_total_queries = 0;
+    uint64_t atk1_total_trials = 0;
+    uint64_t atk1_total_chain_hashes = 0;
+    uint64_t atk1_total_sha256_calls = 0;
     double t_atk1_0 = now_ms();
 
     int32_t obs_ring[4][OBS_N];
@@ -1381,12 +1417,12 @@ int main(int argc, char **argv) {
     for (int d = 0; d < 3; ++d) obs_keygen(&decoys[d]);
 
     for (int c_idx = 0; c_idx < ATK1_COINS; ++c_idx) {
-        obs_coin_t victim_coin;
-        obs_keygen(&victim_coin);
+        obs_coin_t coin;
+        obs_keygen(&coin);
         int pi = c_idx % 4;
         int d_ptr = 0;
         for (int i = 0; i < 4; ++i) {
-            if (i == pi) memcpy(obs_ring[i], victim_coin.c_hat, sizeof(int32_t) * OBS_N);
+            if (i == pi) memcpy(obs_ring[i], coin.c_hat, sizeof(int32_t) * OBS_N);
             else memcpy(obs_ring[i], decoys[d_ptr++].c_hat, sizeof(int32_t) * OBS_N);
         }
         uint8_t mu[80];
@@ -1394,24 +1430,30 @@ int main(int argc, char **argv) {
         mu[0] = (uint8_t)c_idx;
 
         obs_sig_t hon_sig;
-        obs_sign(&victim_coin, obs_ring, 4, pi, mu, &hon_sig);
-        if (obs_verify(obs_ring, 4, mu, victim_coin.sn_hat, &hon_sig)) atk1_honest_ok++;
+        obs_sign(&coin, obs_ring, 4, pi, mu, &hon_sig);
+        if (obs_verify(obs_ring, 4, mu, coin.sn_hat, &hon_sig)) atk1_honest_ok++;
 
         uint8_t seen_nulls[ATK1_SPENDS_PER_COIN + 1][32];
-        obs_nullifier(victim_coin.sn_hat, seen_nulls[0]);
+        obs_nullifier(coin.sn_hat, seen_nulls[0]);
 
         for (int sp = 1; sp <= ATK1_SPENDS_PER_COIN; ++sp) {
             mu[1] = (uint8_t)sp;
-            int32_t forged_sn[OBS_N];
-            obs_sig_t forged_sig;
-            uint64_t q_used = obs_atk1_forge_double_spend(
-                &victim_coin, obs_ring, 4, pi, mu, (int32_t)(sp * 137 + 1), forged_sn, &forged_sig
+            int j_star = (c_idx * ATK1_SPENDS_PER_COIN + (sp - 1)) % OBS_N;
+            int32_t delta = (int32_t)((c_idx * 97 + sp * 137) % (OBS_Q - 1)) + 1;
+            int32_t pert_sn[OBS_N];
+            obs_sig_t pert_sig;
+            uint64_t tr_used = 0, ch_used = 0, sha_used = 0;
+            obs_atk1_grind_slot(
+                &coin, obs_ring, 4, pi, mu, j_star, delta,
+                pert_sn, &pert_sig, &tr_used, &ch_used, &sha_used
             );
-            atk1_total_queries += q_used;
-            if (obs_verify(obs_ring, 4, mu, forged_sn, &forged_sig)) {
-                atk1_double_spend_verified++;
+            atk1_total_trials += tr_used;
+            atk1_total_chain_hashes += ch_used;
+            atk1_total_sha256_calls += sha_used;
+            if (obs_verify(obs_ring, 4, mu, pert_sn, &pert_sig)) {
+                atk1_extra_spends_verified++;
             }
-            obs_nullifier(forged_sn, seen_nulls[sp]);
+            obs_nullifier(pert_sn, seen_nulls[sp]);
             int unique = 1;
             for (int prev = 0; prev < sp; ++prev) {
                 if (memcmp(seen_nulls[sp], seen_nulls[prev], 32) == 0) unique = 0;
@@ -1419,143 +1461,23 @@ int main(int argc, char **argv) {
             if (unique) atk1_distinct_nullifiers++;
         }
     }
-    double atk1_mean_ms = (now_ms() - t_atk1_0) / (double)(ATK1_COINS * ATK1_SPENDS_PER_COIN);
-    double atk1_mean_queries = (double)atk1_total_queries / (double)(ATK1_COINS * ATK1_SPENDS_PER_COIN);
-    printf("      ATK-1 verified double-spends: %d/%d (distinct nullifiers: %d/%d, mean queries: %.1f, mean time: %.2f ms)\n",
-           atk1_double_spend_verified, TRIALS, atk1_distinct_nullifiers, TRIALS, atk1_mean_queries, atk1_mean_ms);
+    double atk1_mean_ms = (now_ms() - t_atk1_0) / (double)TRIALS;
+    double atk1_mean_trials = (double)atk1_total_trials / (double)TRIALS;
+    double atk1_mean_chain_hashes = (double)atk1_total_chain_hashes / (double)TRIALS;
+    double atk1_mean_sha256_calls = (double)atk1_total_sha256_calls / (double)TRIALS;
+    printf("      ATK-1 extra verifying signatures: %d/%d (distinct nullifiers: %d/%d)\n",
+           atk1_extra_spends_verified, TRIALS, atk1_distinct_nullifiers, TRIALS);
+    printf("      Mean candidate trials: %.2f | Mean chain hashes (r=4): %.2f | Mean SHA-256 calls: %.2f | Mean time: %.2f ms\n",
+           atk1_mean_trials, atk1_mean_chain_hashes, atk1_mean_sha256_calls, atk1_mean_ms);
 
-    printf("[3/5] Executing ATK-2 (Vacuous Ring-SIS & malicious subspace deposit), ATK-3 (Key recovery), ATK-4 (Pipeline DoS)...\n");
-    int atk2a_sis_collision_win = 0;
-    int atk2b_zero_subspace_deposit_win = 0;
-    for (int t = 0; t < TRIALS; ++t) {
-        obs_coin_t c;
-        obs_keygen(&c);
-        /* ATK-2a: shifted opening k' = k + q*e_0 != k maps to identical commitment C mod q with ||k'||_2^2 < beta^2 */
-        int32_t k_shift[OBS_N], ks_hat[OBS_N], s_hat[OBS_N], e_hat[OBS_N];
-        memcpy(k_shift, c.k, sizeof(k_shift));
-        k_shift[0] += OBS_Q;
-        obs_ntt(k_shift, ks_hat);
-        obs_ntt(c.s, s_hat);
-        obs_ntt(c.e, e_hat);
-        int same_c = 1;
-        for (int j = 0; j < OBS_N; ++j) {
-            int32_t cv = (int32_t)(((int64_t)obs_a_hat[0][j] * ks_hat[j] +
-                                    (int64_t)obs_a_hat[1][j] * s_hat[j] +
-                                    (int64_t)obs_a_hat[3][j] * e_hat[j]) % OBS_Q);
-            if (cv != c.c_hat[j]) same_c = 0;
-        }
-        if (same_c && k_shift[0] != c.k[0] && poly_norm_sq(k_shift) < OBS_BETA_SQ) {
-            atk2a_sis_collision_win++;
-        }
-
-        /* ATK-2b: unverified malicious zero-subspace deposit forged with zero secret key */
-        int32_t mal_ring[4][OBS_N];
-        for (int i = 0; i < 3; ++i) memcpy(mal_ring[i], decoys[i].c_hat, sizeof(int32_t) * OBS_N);
-        memset(mal_ring[3], 0, sizeof(int32_t) * OBS_N); /* deposit(NTT(C)=0) accepted by contract */
-        int32_t zero_sn[OBS_N];
-        memset(zero_sn, 0, sizeof(zero_sn));
-        obs_coin_t zero_coin;
-        memset(&zero_coin, 0, sizeof(zero_coin));
-        uint8_t mu[80];
-        memset(mu, (uint8_t)t, sizeof(mu));
-        obs_sig_t zsig;
-        obs_sign(&zero_coin, mal_ring, 4, 3, mu, &zsig);
-        if (obs_verify(mal_ring, 4, mu, zero_sn, &zsig)) {
-            atk2b_zero_subspace_deposit_win++;
-        }
-    }
-
-    /* ATK-3: Multi-spend secret key recovery from Obscura-PQ's unrejected responses z_{k,pi} = y_k + chi_pi * k
-     * On each spend m, accumulate chi_pi^T * z_{k,pi} (negacyclic transpose correlation):
-     * since E[chi^T * (chi * k)] = w * k + off-diag noise, 1800 multi-spends recover all 512 exact coefficients of k in [-2,2]! */
-    int atk3_exact_full_secret_recovered = 0;
-    int atk3_trials = 50; /* 50 full 512-coord exact key-recovery experiments (each aggregating M=2200 fast spends) */
-    double atk3_true_norm_sum = 0.0, atk3_decoy_norm_sum = 0.0;
-    for (int t = 0; t < atk3_trials; ++t) {
-        int32_t k_true[OBS_N];
-        sample_cbd2(k_true);
-        double corr_acc[OBS_N];
-        memset(corr_acc, 0, sizeof(corr_acc));
-        const int M_LEAK = 2400;
-        for (int m = 0; m < M_LEAK; ++m) {
-            uint8_t cseed[32];
-            memset(cseed, 0, 32);
-            cseed[0] = (uint8_t)t;
-            cseed[1] = (uint8_t)(m >> 8);
-            cseed[2] = (uint8_t)(m & 0xFF);
-            sparse_chal_t ch;
-            h2c_expand(cseed, &ch);
-            int32_t yk[OBS_N], ck[OBS_N], zk[OBS_N], z_dec[OBS_N];
-            for (;;) {
-                sample_rounded_gaussian(yk, 2500.0);
-                sparse_mul_poly(&ch, k_true, ck);
-                for (int i = 0; i < OBS_N; ++i) zk[i] = yk[i] + ck[i];
-                if (poly_norm_sq(zk) <= OBS_BETA_SQ) break;
-            }
-            sample_rounded_gaussian(z_dec, 2500.0);
-            atk3_true_norm_sum += (double)poly_norm_sq(zk);
-            atk3_decoy_norm_sum += (double)poly_norm_sq(z_dec);
-
-            /* Negacyclic matched filter: (chi^* * zk)[i] where chi^* reverses shifts */
-            for (int u = 0; u < OBS_W; ++u) {
-                int p = ch.pos[u];
-                int s = ch.sgn[u];
-                for (int i = 0; i < OBS_N - p; ++i) {
-                    corr_acc[i] += (double)(s * zk[i + p]);
-                }
-                for (int i = OBS_N - p; i < OBS_N; ++i) {
-                    corr_acc[i] -= (double)(s * zk[i + p - OBS_N]);
-                }
-            }
-        }
-        int exact_all_512 = 1;
-        for (int i = 0; i < OBS_N; ++i) {
-            int32_t est = (int32_t)llround(corr_acc[i] / ((double)M_LEAK * (double)OBS_W));
-            if (est < -2) est = -2;
-            if (est > 2) est = 2;
-            if (est != k_true[i]) {
-                exact_all_512 = 0;
-                break;
-            }
-        }
-        if (exact_all_512) atk3_exact_full_secret_recovered++;
-    }
-    double atk3_mean_true_norm = atk3_true_norm_sum / (double)(atk3_trials * 2400);
-    double atk3_mean_decoy_norm = atk3_decoy_norm_sum / (double)(atk3_trials * 2400);
-
-    /* ATK-4: Deterministic box squatting & permissionless prep_ntt(phase=0) context poisoning */
-    int atk4a_box_squat_dos = 0;
-    int atk4b_phase0_poison_dos = 0;
-    for (int t = 0; t < TRIALS; ++t) {
-        obs_coin_t c;
-        obs_keygen(&c);
-        uint8_t sn_star[32];
-        obs_nullifier(c.sn_hat, sn_star);
-        /* Box key in Obscura-PQ is strictly "p" || sn_star (33 bytes) */
-        uint8_t hon_box_key[33], adv_box_key[33];
-        hon_box_key[0] = 'p'; memcpy(&hon_box_key[1], sn_star, 32);
-        adv_box_key[0] = 'p'; memcpy(&adv_box_key[1], sn_star, 32);
-        if (memcmp(hon_box_key, adv_box_key, 33) == 0) atk4a_box_squat_dos++;
-
-        /* Permissionless phase 0 seeds poisoned mu_adv != mu_hon into "s" || sn_star */
-        uint8_t mu_hon[80], mu_adv[80];
-        memset(mu_hon, 0x11, 80); mu_hon[0] = (uint8_t)t;
-        memcpy(mu_adv, mu_hon, 80); mu_adv[31] ^= 0x01; /* attacker flips recipient byte */
-        int32_t r4[4][OBS_N];
-        for (int i = 0; i < 3; ++i) memcpy(r4[i], decoys[i].c_hat, sizeof(int32_t) * OBS_N);
-        memcpy(r4[3], c.c_hat, sizeof(int32_t) * OBS_N);
-        obs_sig_t sig;
-        obs_sign(&c, r4, 4, 3, mu_hon, &sig);
-        /* On-chain prep_ntt verifies sig against poisoned state box mu_adv -> closure MUST fail! */
-        if (!obs_verify(r4, 4, mu_adv, c.sn_hat, &sig)) atk4b_phase0_poison_dos++;
-    }
-
-    printf("[4/5] Evaluating DR4-PQ defenses (500 trials) & 4-splitting polynomial GCD invertibility...\n");
+    printf("[3/4] Evaluating challenge invertibility (Obscura-PQ vs DR4-PQ) and DR4-PQ verifier checks (500 trials)...\n");
+    int obs_uncond_chal_inv_ok = 0;
+    int obs_uncond_diff_inv_ok = 0;
     int dr4_honest_ok = 0;
     int dr4_challenge_inv_ok = 0;
     int dr4_diff_inv_ok = 0;
-    int dr4_shifted_sis_blocked = 0;
-    int dr4_scoped_pipeline_safe = 0;
+    int dr4_shifted_resp_rejected = 0;
+    int dr4_perturbed_sn_rejected = 0;
     long long dr4_total_attempts = 0;
 
     static int32_t dr4_ring_pool[DR4_MAX_RING][2][DR4_N];
@@ -1572,30 +1494,55 @@ int main(int argc, char **argv) {
     static dr4_sig_t dr4_sig;
     for (int t = 0; t < TRIALS; ++t) {
         int pi = t % 4;
-        uint8_t mu[80];
-        memset(mu, 0x5A, 80);
-        mu[0] = (uint8_t)(t & 0xFF);
-        mu[1] = (uint8_t)(t >> 8);
-        int att = dr4_sign(&dr4_base_coins[pi], dr4_ring_pool, 4, pi, mu, &dr4_sig);
+        uint8_t mu_sign[80];
+        memset(mu_sign, 0x5A, 80);
+        mu_sign[0] = (uint8_t)(t & 0xFF);
+        mu_sign[1] = (uint8_t)(t >> 8);
+        int att = dr4_sign(&dr4_base_coins[pi], dr4_ring_pool, 4, pi, mu_sign, &dr4_sig);
         dr4_total_attempts += att;
-        if (dr4_verify(dr4_ring_pool, 4, mu, dr4_base_coins[pi].sn, &dr4_sig)) {
+        int valid = dr4_verify(dr4_ring_pool, 4, mu_sign, dr4_base_coins[pi].sn, &dr4_sig);
+        if (valid) {
             dr4_honest_ok++;
         }
 
-        /* Test exact extended-GCD invertibility of chi and chi - chi' across all 4 degree-128 slots! */
+        /* 1. Test shifted response zk[0][0] + DR4_Q under the UNMUTATED signing context mu_sign */
+        if (valid) {
+            dr4_sig_t bad_sig = dr4_sig;
+            bad_sig.zk[0][0] += DR4_Q;
+            if (!dr4_verify(dr4_ring_pool, 4, mu_sign, dr4_base_coins[pi].sn, &bad_sig)) {
+                dr4_shifted_resp_rejected++;
+            }
+        }
+
+        /* 2. Test perturbed serial number under the UNMUTATED signing context mu_sign */
+        if (valid) {
+            int32_t bad_sn[2][DR4_N];
+            memcpy(bad_sn, dr4_base_coins[pi].sn, sizeof(bad_sn));
+            bad_sn[0][0] = (bad_sn[0][0] + 1) % DR4_Q;
+            if (!dr4_verify(dr4_ring_pool, 4, mu_sign, bad_sn, &dr4_sig)) {
+                dr4_perturbed_sn_rejected++;
+            }
+        }
+
+        /* 3. Unconditioned random challenge & difference invertibility in Obscura-PQ vs DR4-PQ */
+        uint8_t mu_alt[80];
+        memcpy(mu_alt, mu_sign, 80);
+        mu_alt[2] ^= 0xFF;
         uint8_t s1[32], s2[32];
-        sha256_once(mu, 80, s1);
-        mu[2] ^= 0xFF;
-        sha256_once(mu, 80, s2);
+        sha256_once(mu_sign, 80, s1);
+        sha256_once(mu_alt, 80, s2);
         sparse_chal_t c1, c2;
-        h2c_expand(s1, &c1);
-        h2c_expand(s2, &c2);
+        (void)h2c_expand(s1, &c1);
+        (void)h2c_expand(s2, &c2);
         int32_t diff_poly[DR4_N];
         int any_nz = 0;
         for (int i = 0; i < DR4_N; ++i) {
             diff_poly[i] = c1.poly[i] - c2.poly[i];
             if (diff_poly[i] != 0) any_nz = 1;
         }
+        if (obs_poly_is_invertible(c1.poly)) obs_uncond_chal_inv_ok++;
+        if (any_nz && obs_poly_is_invertible(diff_poly)) obs_uncond_diff_inv_ok++;
+
         int32_t c1_sl[4][128], diff_sl[4][128];
         dr4_to_slots(c1.poly, c1_sl);
         dr4_to_slots(diff_poly, diff_sl);
@@ -1606,26 +1553,16 @@ int main(int argc, char **argv) {
         }
         if (inv1) dr4_challenge_inv_ok++;
         if (invd) dr4_diff_inv_ok++;
-
-        /* Verify shifted q*e_0 opening is strictly rejected by DR4-PQ norm bound */
-        dr4_sig_t bad_sig = dr4_sig;
-        bad_sig.zk[0][0] += DR4_Q;
-        if (!dr4_verify(dr4_ring_pool, 4, mu, dr4_base_coins[pi].sn, &bad_sig)) {
-            dr4_shifted_sis_blocked++;
-        }
-
-        /* Funder-nonce scoped pipeline key ("p", funder_addr, session_nonce) + sender check */
-        uint64_t hon_funder = 0x1000ULL + (uint64_t)t;
-        uint64_t adv_funder = 0x9000ULL + (uint64_t)t;
-        int key_disjoint = (hon_funder != adv_funder);
-        int sender_gated = (adv_funder != hon_funder);
-        if (key_disjoint && sender_gated) dr4_scoped_pipeline_safe++;
     }
 
-    printf("      DR4-PQ honest completeness: %d/%d (mean rejection attempts: %.3f, 4-slot challenge inv: %d/%d, diff inv: %d/%d)\n",
-           dr4_honest_ok, TRIALS, (double)dr4_total_attempts / TRIALS, dr4_challenge_inv_ok, TRIALS, dr4_diff_inv_ok, TRIALS);
+    printf("      Obscura-PQ unconditioned full-ring unit rate: chi=%d/%d, chi-chi'=%d/%d (conditioned on ATK-1 slot: 0/%d)\n",
+           obs_uncond_chal_inv_ok, TRIALS, obs_uncond_diff_inv_ok, TRIALS, TRIALS);
+    printf("      DR4-PQ honest completeness: %d/%d (mean rejection attempts: %.3f)\n",
+           dr4_honest_ok, TRIALS, (double)dr4_total_attempts / TRIALS);
+    printf("      DR4-PQ 4-slot GCD invertibility: chi=%d/%d, chi-chi'=%d/%d | q-shifted resp rejected: %d/%d\n",
+           dr4_challenge_inv_ok, TRIALS, dr4_diff_inv_ok, TRIALS, dr4_shifted_resp_rejected, TRIALS);
 
-    printf("[5/5] Benchmarking ring-size scaling r in {2, 4, 8, 10, 16, 32, 64, 128, 256}...\n");
+    printf("[4/4] Benchmarking ring-size scaling r in {2, 4, 8, 10, 16, 32, 64, 128, 256}...\n");
     const int r_list[9] = {2, 4, 8, 10, 16, 32, 64, 128, 256};
     double obs_sign_ms[9], obs_ver_ms[9];
     double dr4_sign_ms[9], dr4_ver_ms[9];
@@ -1644,7 +1581,8 @@ int main(int argc, char **argv) {
         obs_sig_bytes[idx] = 32 + 3072 * r;
         obs_box_bytes[idx] = 1088 + 3104 * r;
         dr4_sig_bytes[idx] = 6912 + 32 * r;
-        dr4_box_bytes[idx] = 9760 + 64 * r;
+        /* 32 B funder header + 2,944 B lossless 23-bit packed sn + 6,912 B 18-bit packed z + 64r B */
+        dr4_box_bytes[idx] = 9888 + 64 * r;
 
         uint8_t mu[80];
         memset(mu, 0x33, 80);
@@ -1701,27 +1639,24 @@ int main(int argc, char **argv) {
         return 1;
     }
     fprintf(fp, "{\n");
-    fprintf(fp, "  \"environment\": \"AMD Ryzen Threadripper 7960X (24C/48T, single-thread pinned, clang 22.1.4 -O3 -std=c11)\",\n");
-    fprintf(fp, "  \"cryptanalysis_obscura_pq\": {\n");
+    fprintf(fp, "  \"environment\": \"Single-threaded C11 local reimplementation benchmark (clang 22.1.4 -O3 -std=c11, x86-64)\",\n");
+    fprintf(fp, "  \"local_reimplementation_obscura_pq\": {\n");
     fprintf(fp, "    \"trials\": %d,\n", TRIALS);
-    fprintf(fp, "    \"atk1_honest_baseline_ok\": %d,\n", atk1_honest_ok);
-    fprintf(fp, "    \"atk1_honest_coins_tested\": %d,\n", ATK1_COINS);
-    fprintf(fp, "    \"atk1_forged_spends_per_coin\": %d,\n", ATK1_SPENDS_PER_COIN);
-    fprintf(fp, "    \"atk1_verified_double_spends\": %d,\n", atk1_double_spend_verified);
-    fprintf(fp, "    \"atk1_distinct_nullifiers\": %d,\n", atk1_distinct_nullifiers);
-    fprintf(fp, "    \"atk1_single_slot_nullifier_space\": 6291456,\n");
-    fprintf(fp, "    \"atk1_mean_hash_queries\": %.2f,\n", atk1_mean_queries);
-    fprintf(fp, "    \"atk1_mean_forge_ms\": %.3f,\n", atk1_mean_ms);
-    fprintf(fp, "    \"atk2a_o1_ring_sis_collision_win\": %d,\n", atk2a_sis_collision_win);
-    fprintf(fp, "    \"atk2b_unverified_zero_deposit_forge_win\": %d,\n", atk2b_zero_subspace_deposit_win);
-    fprintf(fp, "    \"atk3_key_recovery_trials\": %d,\n", atk3_trials);
-    fprintf(fp, "    \"atk3_exact_512_coeff_secret_recovered\": %d,\n", atk3_exact_full_secret_recovered);
-    fprintf(fp, "    \"atk3_mean_true_index_norm_sq\": %.1f,\n", atk3_mean_true_norm);
-    fprintf(fp, "    \"atk3_mean_decoy_norm_sq\": %.1f,\n", atk3_mean_decoy_norm);
-    fprintf(fp, "    \"atk4a_deterministic_box_squat_dos\": %d,\n", atk4a_box_squat_dos);
-    fprintf(fp, "    \"atk4b_permissionless_phase0_poison_dos\": %d\n", atk4b_phase0_poison_dos);
+    fprintf(fp, "    \"honest_baseline_ok\": %d,\n", atk1_honest_ok);
+    fprintf(fp, "    \"honest_coins_tested\": %d,\n", ATK1_COINS);
+    fprintf(fp, "    \"extra_spends_per_coin\": %d,\n", ATK1_SPENDS_PER_COIN);
+    fprintf(fp, "    \"distinct_ntt_slots_tested\": %d,\n", TRIALS);
+    fprintf(fp, "    \"atk1_verifying_extra_signatures\": %d,\n", atk1_extra_spends_verified);
+    fprintf(fp, "    \"atk1_distinct_nullifiers_per_coin\": %d,\n", atk1_distinct_nullifiers);
+    fprintf(fp, "    \"atk1_single_slot_candidate_serial_numbers\": 6291456,\n");
+    fprintf(fp, "    \"atk1_mean_candidate_trials\": %.2f,\n", atk1_mean_trials);
+    fprintf(fp, "    \"atk1_mean_chain_hashes_r4\": %.2f,\n", atk1_mean_chain_hashes);
+    fprintf(fp, "    \"atk1_mean_total_sha256_calls_r4\": %.2f,\n", atk1_mean_sha256_calls);
+    fprintf(fp, "    \"atk1_mean_grind_ms\": %.3f,\n", atk1_mean_ms);
+    fprintf(fp, "    \"unconditioned_random_challenge_invertible\": %d,\n", obs_uncond_chal_inv_ok);
+    fprintf(fp, "    \"unconditioned_random_challenge_diff_invertible\": %d\n", obs_uncond_diff_inv_ok);
     fprintf(fp, "  },\n");
-    fprintf(fp, "  \"defense_dr4_pq\": {\n");
+    fprintf(fp, "  \"candidate_repair_dr4_pq\": {\n");
     fprintf(fp, "    \"trials\": %d,\n", TRIALS);
     fprintf(fp, "    \"modulus_q\": %d,\n", DR4_Q);
     fprintf(fp, "    \"irreducible_factors\": 4,\n");
@@ -1730,10 +1665,10 @@ int main(int argc, char **argv) {
     fprintf(fp, "    \"mean_rejection_attempts\": %.4f,\n", (double)dr4_total_attempts / TRIALS);
     fprintf(fp, "    \"four_slot_challenge_invertible\": %d,\n", dr4_challenge_inv_ok);
     fprintf(fp, "    \"four_slot_challenge_diff_invertible\": %d,\n", dr4_diff_inv_ok);
-    fprintf(fp, "    \"shifted_q_sis_opening_blocked\": %d,\n", dr4_shifted_sis_blocked);
-    fprintf(fp, "    \"scoped_pipeline_dos_blocked\": %d,\n", dr4_scoped_pipeline_safe);
+    fprintf(fp, "    \"shifted_q_response_rejected_unmutated_ctx\": %d,\n", dr4_shifted_resp_rejected);
+    fprintf(fp, "    \"perturbed_sn_rejected_unmutated_ctx\": %d,\n", dr4_perturbed_sn_rejected);
     fprintf(fp, "    \"algorand_single_box_max_ring_obscura\": 10,\n");
-    fprintf(fp, "    \"algorand_single_box_max_ring_dr4_pq\": 359,\n");
+    fprintf(fp, "    \"algorand_single_box_max_ring_dr4_pq_23bit_sn\": 357,\n");
     fprintf(fp, "    \"classical_bits_mlwe\": 131.1,\n");
     fprintf(fp, "    \"quantum_bits_mlwe\": 119.0,\n");
     fprintf(fp, "    \"classical_bits_msis\": 150.7,\n");

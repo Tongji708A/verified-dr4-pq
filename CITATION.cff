@@ -1,7 +1,7 @@
 cff-version: 1.2.0
-message: "If you reference this Lean 4 formal verification artifact, please cite it as below (alongside the original cryptographic paper, whose authors hold all rights to the underlying scheme)."
-title: "Verified DR4-PQ: Cryptanalysis of Obscura-PQ Algorand Lattice Ring Privacy (arXiv:2608.22645v1), Four-Splitting Module DualRing Repair & Lean 4 Formalization [Preliminary Work]"
-abstract: "Independent, non-commercial Lean 4.31.0 / Mathlib v4.31.0 reference formal verification artifact. All rights, intellectual property, and academic credit for the underlying cryptographic scheme belong exclusively to the original paper authors."
+message: "If you reference this preliminary research artifact, please cite it as below alongside the original Obscura-PQ paper (arXiv:2608.22645v1), whose author holds all rights to the underlying baseline scheme."
+title: "Verified DR4-PQ: Notes on Proof and Specification Gaps in Obscura-PQ (arXiv:2608.22645v1) and a Candidate Module-Lattice Repair [Preliminary Work]"
+abstract: "Unreviewed preliminary technical note, local C11 reimplementation benchmark, and simplified Lean 4.31.0 / Mathlib v4.31.0 algebraic lemmas. All rights, intellectual property, and academic credit for the analyzed baseline construction belong exclusively to the original author."
 authors:
   - family-names: "Xu"
     given-names: "Hao"
@@ -9,4 +9,4 @@ authors:
 license: "MIT"
 url: "https://github.com/Tongji708A/verified-dr4-pq"
 repository-code: "https://github.com/Tongji708A/verified-dr4-pq"
-date-released: "2026-12-07"
+date-released: "2026-12-09"
